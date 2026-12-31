@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var hotKeyManager: HotKeyManager?
     private let cameraManager = CameraManager()
     private let screenshotCoordinator = ScreenshotCoordinator()
+    private lazy var recordingCoordinator = RecordingCoordinator(cameraManager: cameraManager)
 
     private var previewPanel: PreviewPanel?
     private var pinnedPanels: [PinnedImagePanel] = []
@@ -28,6 +29,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         screenshotCoordinator.onPinImage = { [weak self] pngData, screenRect in
             self?.presentPinnedImage(pngData: pngData, frameInScreen: screenRect, preserveExactFrame: true)
         }
+        screenshotCoordinator.onRecordRegion = { [weak self] region in
+            self?.startRecordingWithRegion(region)
+        }
+        recordingCoordinator.onWillUseCameraForPiP = { [weak self] in
+            if self?.previewPanel != nil {
+                self?.closePreview(restoreFocus: false)
+            }
+        }
+        recordingCoordinator.onPhaseChanged = { [weak self] phase in
+            self?.updateStatusItemAppearance(for: phase)
+        }
         hotKeyManager = HotKeyManager(bindings: [
             HotKeyManager.Binding(id: 1, keyCode: UInt32(kVK_F1), modifiers: 0) { [weak self] in
                 self?.toggleScreenshot()
@@ -38,21 +50,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             HotKeyManager.Binding(id: 3, keyCode: UInt32(kVK_F3), modifiers: 0) { [weak self] in
                 self?.pinImageFromPasteboard()
             },
+            HotKeyManager.Binding(id: 4, keyCode: UInt32(kVK_F4), modifiers: 0) { [weak self] in
+                self?.toggleScreenRecording()
+            },
         ])
     }
 
     private func setupStatusItem() {
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        if let button = statusItem.button {
-            let image = NSImage(systemSymbolName: "camera.viewfinder", accessibilityDescription: "Lanblip")
-            image?.isTemplate = true
-            button.image = image
-            button.toolTip = "Lanblip (F1 截屏 · F2 相机 · F3 贴图)"
-        }
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        updateStatusItemAppearance(for: .idle)
 
         let menu = NSMenu()
         menu.delegate = self
         statusItem.menu = menu
+    }
+
+    private func updateStatusItemAppearance(for phase: RecordingSessionPhase) {
+        guard let button = statusItem?.button else { return }
+        switch phase {
+        case .recording(let elapsed):
+            let cfg = NSImage.SymbolConfiguration(paletteColors: [.systemRed])
+            let img = NSImage(systemSymbolName: "record.circle.fill", accessibilityDescription: "正在录屏")?
+                .withSymbolConfiguration(cfg)
+            img?.isTemplate = false
+            button.image = img
+            button.imagePosition = .imageLeading
+            button.title = " \(RecordingTimeFormatter.clockString(elapsed))"
+            button.toolTip = "Lanblip 正在录屏 (F4 停止)"
+        case .paused(let elapsed):
+            let cfg = NSImage.SymbolConfiguration(paletteColors: [.systemOrange])
+            let img = NSImage(systemSymbolName: "pause.circle.fill", accessibilityDescription: "录屏已暂停")?
+                .withSymbolConfiguration(cfg)
+            img?.isTemplate = false
+            button.image = img
+            button.imagePosition = .imageLeading
+            button.title = " \(RecordingTimeFormatter.clockString(elapsed))"
+            button.toolTip = "Lanblip 录屏已暂停 (F4 停止)"
+        default:
+            let img = NSImage(systemSymbolName: "camera.viewfinder", accessibilityDescription: "Lanblip")
+            img?.isTemplate = true
+            button.image = img
+            button.imagePosition = .imageOnly
+            button.title = ""
+            button.toolTip = "Lanblip (F1 截屏 · F2 相机 · F3 贴图 · F4 录屏)"
+        }
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -65,6 +106,73 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
         screenshotItem.target = self
         menu.addItem(screenshotItem)
+
+        switch recordingCoordinator.phase {
+        case .recording(let elapsed):
+            let stopItem = NSMenuItem(
+                title: "停止录屏 (\(RecordingTimeFormatter.clockString(elapsed))) (F4)",
+                action: #selector(handleMenuRecordingToggle),
+                keyEquivalent: ""
+            )
+            stopItem.target = self
+            menu.addItem(stopItem)
+
+            let pauseItem = NSMenuItem(
+                title: "暂停录屏",
+                action: #selector(handleMenuRecordingPauseToggle),
+                keyEquivalent: ""
+            )
+            pauseItem.target = self
+            menu.addItem(pauseItem)
+
+            let cancelRecItem = NSMenuItem(
+                title: "放弃本次录屏",
+                action: #selector(handleMenuRecordingCancel),
+                keyEquivalent: ""
+            )
+            cancelRecItem.target = self
+            menu.addItem(cancelRecItem)
+        case .paused(let elapsed):
+            let stopItem = NSMenuItem(
+                title: "停止录屏 (\(RecordingTimeFormatter.clockString(elapsed))) (F4)",
+                action: #selector(handleMenuRecordingToggle),
+                keyEquivalent: ""
+            )
+            stopItem.target = self
+            menu.addItem(stopItem)
+
+            let resumeItem = NSMenuItem(
+                title: "继续录屏",
+                action: #selector(handleMenuRecordingPauseToggle),
+                keyEquivalent: ""
+            )
+            resumeItem.target = self
+            menu.addItem(resumeItem)
+
+            let cancelRecItem = NSMenuItem(
+                title: "放弃本次录屏",
+                action: #selector(handleMenuRecordingCancel),
+                keyEquivalent: ""
+            )
+            cancelRecItem.target = self
+            menu.addItem(cancelRecItem)
+        case .selecting:
+            let recItem = NSMenuItem(
+                title: "退出录屏选区 (F4)",
+                action: #selector(handleMenuRecordingToggle),
+                keyEquivalent: ""
+            )
+            recItem.target = self
+            menu.addItem(recItem)
+        default:
+            let recItem = NSMenuItem(
+                title: "录屏 / GIF (F4)",
+                action: #selector(handleMenuRecordingToggle),
+                keyEquivalent: ""
+            )
+            recItem.target = self
+            menu.addItem(recItem)
+        }
 
         let openItem = NSMenuItem(
             title: previewPanel != nil ? "关闭相机预览 (F2)" : "呼出相机预览 (F2)",
@@ -168,15 +276,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         toggleCameraPreview()
     }
 
+    @objc private func handleMenuRecordingToggle() {
+        if recordingCoordinator.phase == .idle {
+            if screenshotCoordinator.isActive {
+                screenshotCoordinator.cancel()
+            }
+            if previewPanel != nil {
+                closePreview(restoreFocus: false)
+            }
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 140_000_000)
+                self?.recordingCoordinator.startSelection()
+            }
+        } else {
+            recordingCoordinator.toggle()
+        }
+    }
+
+    @objc private func handleMenuRecordingPauseToggle() {
+        recordingCoordinator.togglePause()
+    }
+
+    @objc private func handleMenuRecordingCancel() {
+        recordingCoordinator.cancel()
+    }
+
     @objc private func handleMenuPinClipboard() {
         pinImageFromPasteboard()
     }
 
     private func toggleScreenshot() {
+        if recordingCoordinator.phase == .selecting {
+            recordingCoordinator.cancel()
+        }
         if previewPanel != nil {
             closePreview(restoreFocus: false)
         }
         screenshotCoordinator.toggle()
+    }
+
+    private func toggleScreenRecording() {
+        if screenshotCoordinator.isActive {
+            screenshotCoordinator.cancel()
+        }
+        if previewPanel != nil {
+            closePreview(restoreFocus: false)
+        }
+        recordingCoordinator.toggle()
+    }
+
+    private func startRecordingWithRegion(_ region: RecordingRegion) {
+        if previewPanel != nil {
+            closePreview(restoreFocus: false)
+        }
+        recordingCoordinator.startSelection(preselectedRegion: region)
     }
 
     private func pinImageFromPasteboard() {
@@ -244,15 +397,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func selectCamera(_ sender: NSMenuItem) {
         cameraManager.preferredCamera = sender.representedObject as? CameraPreference
-        // Switch seamlessly if preview is already open
+        // Switch seamlessly if preview or recording PiP is already open
         if let panel = previewPanel {
             panel.updateHint(deviceName: "正在切换摄像头…")
             startCameraForActivePanel(recenterOnScreen: false)
+        } else if recordingCoordinator.isUsingCameraForPiP {
+            recordingCoordinator.refreshCameraIfPiPActive()
         }
     }
 
     @objc private func quitApp() {
         screenshotCoordinator.cancel()
+        recordingCoordinator.cancel()
         closePreview(restoreFocus: false)
         closeAllPins()
         NSApp.terminate(nil)
@@ -269,6 +425,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func toggleCameraPreview() {
         if screenshotCoordinator.isActive {
             screenshotCoordinator.cancel()
+        }
+        if recordingCoordinator.isUsingCameraForPiP {
+            recordingCoordinator.closeCameraPiPIfNeeded()
         }
         if previewPanel != nil {
             closePreview(restoreFocus: true)

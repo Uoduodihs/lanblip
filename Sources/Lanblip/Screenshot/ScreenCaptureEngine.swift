@@ -11,7 +11,7 @@ enum ScreenCaptureError: Error, LocalizedError {
     var errorDescription: String? {
         switch self {
         case .permissionDenied:
-            return "未获得屏幕录制权限，请在「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许 Lanblip，然后重新触发截屏。"
+            return "未获得屏幕录制权限，请在「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许 Lanblip。\n\n提示：重新编译后若列表中已勾选旧版 Lanblip，请先选中并点左下角「-」移除，再重新添加并重启 Lanblip。"
         case .noDisplaysAvailable:
             return "未检测到可截取的显示器。"
         case .captureFailed(let detail):
@@ -164,14 +164,69 @@ enum ScreenCaptureEngine {
         }
     }
 
+    static func isPermissionError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        if nsError.domain == SCStreamErrorDomain && nsError.code == SCStreamError.userDeclined.rawValue {
+            return true
+        }
+        return !hasPermission()
+    }
+
+    /// Probes ScreenCaptureKit directly rather than relying solely on CGPreflightScreenCaptureAccess(),
+    /// which can stay cached as false in-process right after toggling permission.
+    static func probeLivePermission() async -> Bool {
+        do {
+            _ = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            return true
+        } catch {
+            if !hasPermission() {
+                _ = requestPermission()
+            }
+            return false
+        }
+    }
+
+    /// Lightweight front-to-back window detection per display (in display-local AppKit coordinates)
+    /// without freezing or capturing display images. Reused by recording region selection.
+    @MainActor
+    static func detectLocalWindows(
+        for screens: [NSScreen],
+        excludingWindowIDs: Set<CGWindowID> = []
+    ) -> [CGDirectDisplayID: [CGRect]] {
+        guard !screens.isEmpty else { return [:] }
+        let primaryScreen = screens.first(where: { $0.frame.origin == .zero }) ?? screens[0]
+        let detectedWindows = snapshotOnScreenWindows(primaryScreenHeight: primaryScreen.frame.height)
+            .filter { !excludingWindowIDs.contains($0.windowID) }
+
+        var result: [CGDirectDisplayID: [CGRect]] = [:]
+        for screen in screens {
+            guard let idNumber = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
+                continue
+            }
+            let displayID = CGDirectDisplayID(idNumber.uint32Value)
+            let localBounds = CGRect(origin: .zero, size: screen.frame.size)
+            let localWindows: [CGRect] = detectedWindows.compactMap { win in
+                let clipped = win.frameInScreen.intersection(screen.frame)
+                guard !clipped.isNull, clipped.width >= 16, clipped.height >= 16 else {
+                    return nil
+                }
+                let local = CGRect(
+                    x: (clipped.origin.x - screen.frame.origin.x).rounded(),
+                    y: (clipped.origin.y - screen.frame.origin.y).rounded(),
+                    width: clipped.width.rounded(),
+                    height: clipped.height.rounded()
+                ).intersection(localBounds)
+                guard !local.isNull, local.width >= 16, local.height >= 16 else { return nil }
+                return local
+            }
+            result[displayID] = localWindows
+        }
+        return result
+    }
+
     /// Capture all active displays simultaneously using ScreenCaptureKit along with on-screen window geometry.
     @MainActor
     static func captureAllDisplays() async throws -> [CapturedDisplay] {
-        guard hasPermission() else {
-            _ = requestPermission()
-            throw ScreenCaptureError.permissionDenied
-        }
-
         let screens = NSScreen.screens
         guard !screens.isEmpty else {
             throw ScreenCaptureError.noDisplaysAvailable
@@ -200,7 +255,8 @@ enum ScreenCaptureEngine {
         do {
             shareableContent = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         } catch {
-            if !hasPermission() {
+            if isPermissionError(error) {
+                _ = requestPermission()
                 throw ScreenCaptureError.permissionDenied
             }
             throw ScreenCaptureError.captureFailed(error.localizedDescription)

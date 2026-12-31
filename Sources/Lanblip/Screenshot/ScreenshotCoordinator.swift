@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 @MainActor
 final class ScreenshotCoordinator {
     var onPinImage: ((Data, NSRect) -> Void)?
+    var onRecordRegion: ((RecordingRegion) -> Void)?
     var onSessionEnded: (() -> Void)?
 
     private var overlayWindows: [ScreenshotOverlayWindow] = []
@@ -78,6 +79,10 @@ final class ScreenshotCoordinator {
                 self?.handleCopy(display: display, rect: rect, annotations: annotations, mosaicCache: mosaicCache)
             }
 
+            canvas.onRecordSelection = { [weak self] display, rect in
+                self?.handleRecord(display: display, rect: rect)
+            }
+
             canvas.onPinSelection = { [weak self] display, rect, annotations, mosaicCache in
                 self?.handlePin(display: display, rect: rect, annotations: annotations, mosaicCache: mosaicCache)
             }
@@ -137,6 +142,19 @@ final class ScreenshotCoordinator {
         tearDownOverlays()
         restorePreviousApp()
         onSessionEnded?()
+    }
+
+    private func handleRecord(display: CapturedDisplay, rect: CGRect) {
+        let region = RecordingRegion(
+            displayID: display.displayID,
+            screenFrame: display.screenFrame,
+            backingScaleFactor: display.backingScaleFactor,
+            localRect: rect
+        )
+        tearDownOverlays()
+        previousApp = nil
+        onSessionEnded?()
+        onRecordRegion?(region)
     }
 
     private func handlePin(

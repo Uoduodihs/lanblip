@@ -25,8 +25,10 @@
     <key>LSUIElement</key>
     <true/>
     <key>NSCameraUsageDescription</key>
-    <string>Lanblip 需要访问摄像头以预览画面并将拍摄的照片复制到剪贴板。</string>
+    <string>Lanblip 需要访问摄像头以预览画面、进行录屏画中画并将拍摄的照片复制到剪贴板。</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Lanblip 需要访问麦克风以在录屏时同步录制人声解说。</string>
     <key>NSScreenCaptureUsageDescription</key>
-    <string>Lanblip 需要屏幕录制权限以截取屏幕画面并进行标注和贴图。</string>
+    <string>Lanblip 需要屏幕录制权限以截取屏幕画面、录制视频及导出 GIF。</string>
 </dict>
 </plist>

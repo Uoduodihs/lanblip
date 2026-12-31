@@ -63,6 +63,7 @@ final class ScreenshotCanvasView: NSView, NSTextViewDelegate {
     // Callbacks wired by ScreenshotCoordinator
     var onDidBecomeActiveDisplay: (() -> Void)?
     var onCopySelection: ((CapturedDisplay, CGRect, [ScreenshotAnnotation], MosaicImageCache) -> Void)?
+    var onRecordSelection: ((CapturedDisplay, CGRect) -> Void)?
     var onPinSelection: ((CapturedDisplay, CGRect, [ScreenshotAnnotation], MosaicImageCache) -> Void)?
     var onSaveSelection: ((CapturedDisplay, CGRect, [ScreenshotAnnotation], MosaicImageCache) -> Void)?
     var onCopyColor: ((String) -> Void)?
@@ -186,6 +187,7 @@ final class ScreenshotCanvasView: NSView, NSTextViewDelegate {
         }
         toolbar.onUndo = { [weak self] in self?.performUndo() }
         toolbar.onRedo = { [weak self] in self?.performRedo() }
+        toolbar.onRecord = { [weak self] in self?.triggerRecord() }
         toolbar.onPin = { [weak self] in self?.triggerPin() }
         toolbar.onSave = { [weak self] in self?.triggerSave() }
         toolbar.onCancel = { [weak self] in self?.onCancel?() }
@@ -836,6 +838,12 @@ final class ScreenshotCanvasView: NSView, NSTextViewDelegate {
         commitTextEditorIfNeeded()
         guard case .selected = state else { return }
         onCopySelection?(display, selectionRect, annotations, mosaicCache)
+    }
+
+    private func triggerRecord() {
+        commitTextEditorIfNeeded()
+        guard case .selected = state else { return }
+        onRecordSelection?(display, selectionRect)
     }
 
     private func triggerPin() {

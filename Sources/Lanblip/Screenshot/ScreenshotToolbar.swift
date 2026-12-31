@@ -6,6 +6,7 @@ final class ScreenshotToolbarController {
     var onSettingsChanged: ((ToolSettings) -> Void)?
     var onUndo: (() -> Void)?
     var onRedo: (() -> Void)?
+    var onRecord: (() -> Void)?
     var onPin: (() -> Void)?
     var onSave: (() -> Void)?
     var onCancel: (() -> Void)?
@@ -238,7 +239,20 @@ final class ScreenshotToolbarController {
 
         mainStack.addArrangedSubview(makeDivider(height: 16))
 
-        // 3. Output actions: Pin, Save, Cancel, Copy/Done
+        // 3. Output actions: Record, Pin, Save, Cancel, Copy/Done
+        let recordButton = ScreenshotToolbarButton(
+            symbolName: "record.circle",
+            pointSize: 13.5,
+            hintText: "录制此区域 (GIF / MP4)",
+            tintColor: NSColor(srgbRed: 1.0, green: 0.42, blue: 0.44, alpha: 0.95),
+            hoverTintColor: NSColor(srgbRed: 1.0, green: 0.30, blue: 0.32, alpha: 1.0),
+            activeTintColor: NSColor(srgbRed: 1.0, green: 0.30, blue: 0.32, alpha: 1.0),
+            onHoverChange: { [weak self] hovered, view in
+                self?.handleHover(hovered: hovered, button: view, hint: "录制此区域 (GIF / MP4)")
+            },
+            onClick: { [weak self] in self?.onRecord?() }
+        )
+
         let pinButton = ScreenshotToolbarButton(
             symbolName: "pin.fill",
             pointSize: 13,
@@ -291,6 +305,7 @@ final class ScreenshotToolbarController {
             onClick: { [weak self] in self?.onCopy?() }
         )
 
+        mainStack.addArrangedSubview(recordButton)
         mainStack.addArrangedSubview(pinButton)
         mainStack.addArrangedSubview(saveButton)
         mainStack.addArrangedSubview(cancelButton)
