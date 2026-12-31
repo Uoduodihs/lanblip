@@ -10,11 +10,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var previewPanel: PreviewPanel?
     private var pinnedPanels: [PinnedImagePanel] = []
     private var previousApp: NSRunningApplication?
-    private var isOpening = false
     private var isCapturing = false
+    private var previewGeneration: UInt64 = 0
+    private var activeDeviceName: String = ""
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         setupStatusItem()
+        cameraManager.onRuntimeEvent = { [weak self] event in
+            Task { @MainActor [weak self] in
+                self?.handleCameraRuntimeEvent(event)
+            }
+        }
         hotKeyManager = HotKeyManager { [weak self] in
             self?.toggleCameraPreview()
         }
@@ -48,6 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
 
         let cameraSubmenu = NSMenu()
+        let preferred = cameraManager.preferredCamera
         let autoItem = NSMenuItem(
             title: "自动（优先外接 USB）",
             action: #selector(selectCamera(_:)),
@@ -55,22 +62,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
         autoItem.target = self
         autoItem.representedObject = nil
-        autoItem.state = cameraManager.preferredDeviceID == nil ? .on : .off
+        autoItem.state = preferred == nil ? .on : .off
         cameraSubmenu.addItem(autoItem)
 
         let devices = CameraManager.listDevices()
         if !devices.isEmpty {
             cameraSubmenu.addItem(.separator())
             for device in devices {
-                let suffix = device.isExternal ? " [USB]" : ""
+                let suspendedSuffix = device.isSuspended ? "（休眠）" : ""
                 let item = NSMenuItem(
-                    title: "\(device.localizedName)\(suffix)",
+                    title: "\(device.localizedName)\(device.transportKind.menuBadge)\(suspendedSuffix)",
                     action: #selector(selectCamera(_:)),
                     keyEquivalent: ""
                 )
                 item.target = self
-                item.representedObject = device.uniqueID
-                item.state = cameraManager.preferredDeviceID == device.uniqueID ? .on : .off
+                item.representedObject = CameraPreference(
+                    uniqueID: device.uniqueID,
+                    modelID: device.modelID,
+                    localizedName: device.localizedName
+                )
+                let isSelected: Bool
+                if let preferred {
+                    isSelected = preferred.uniqueID == device.uniqueID
+                        || (!preferred.modelID.isEmpty
+                            && preferred.modelID == device.modelID
+                            && preferred.localizedName == device.localizedName
+                            && !devices.contains(where: { $0.uniqueID == preferred.uniqueID }))
+                } else {
+                    isSelected = false
+                }
+                item.state = isSelected ? .on : .off
                 cameraSubmenu.addItem(item)
             }
         }
@@ -102,7 +123,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func selectCamera(_ sender: NSMenuItem) {
-        cameraManager.preferredDeviceID = sender.representedObject as? String
+        cameraManager.preferredCamera = sender.representedObject as? CameraPreference
+        // Switch seamlessly if preview is already open
+        if let panel = previewPanel {
+            panel.updateHint(deviceName: "正在切换摄像头…")
+            startCameraForActivePanel(recenterOnScreen: false)
+        }
     }
 
     @objc private func quitApp() {
@@ -124,8 +150,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             closePreview(restoreFocus: true)
             return
         }
-        guard !isOpening else { return }
-        isOpening = true
+
+        previewGeneration &+= 1
+        let generation = previewGeneration
 
         // Remember current frontmost app so focus returns smoothly after capture/cancel
         let front = NSWorkspace.shared.frontmostApplication
@@ -135,8 +162,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         Task { @MainActor in
             let granted = await CameraManager.requestPermission()
+            guard self.previewGeneration == generation else { return }
             guard granted else {
-                self.isOpening = false
                 self.showAlert(message: CameraError.permissionDenied.localizedDescription)
                 return
             }
@@ -158,24 +185,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSApp.activate(ignoringOtherApps: true)
             panel.makeKeyAndOrderFront(nil)
 
-            self.cameraManager.start { [weak self] result in
-                Task { @MainActor in
-                    guard let self else { return }
-                    self.isOpening = false
-                    guard let activePanel = self.previewPanel else {
-                        self.cameraManager.stop()
-                        return
-                    }
-                    switch result {
-                    case .success(let info):
-                        activePanel.updateSize(forAspectRatio: info.aspectRatio)
-                        activePanel.updateHint(deviceName: info.deviceName)
-                        activePanel.makeKeyAndOrderFront(nil)
-                    case .failure(let error):
-                        self.closePreview(restoreFocus: true)
-                        self.showAlert(message: error.localizedDescription)
-                    }
+            self.startCameraForActivePanel(recenterOnScreen: true)
+        }
+    }
+
+    private func startCameraForActivePanel(recenterOnScreen: Bool) {
+        previewGeneration &+= 1
+        let generation = previewGeneration
+
+        cameraManager.start { [weak self] result in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard self.previewGeneration == generation, let activePanel = self.previewPanel else {
+                    return
                 }
+                switch result {
+                case .success(let info):
+                    self.activeDeviceName = info.deviceName
+                    activePanel.updateSize(forAspectRatio: info.aspectRatio, recenterOnScreen: recenterOnScreen)
+                    activePanel.updateHint(deviceName: info.deviceName)
+                    activePanel.makeKeyAndOrderFront(nil)
+                case .failure(let error):
+                    self.closePreview(restoreFocus: true)
+                    self.showAlert(message: error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    private func handleCameraRuntimeEvent(_ event: CameraRuntimeEvent) {
+        guard let panel = previewPanel else { return }
+
+        switch event {
+        case .firstFrameReady(let aspectRatio):
+            panel.disableMirroringIfPossible()
+            panel.updateSize(forAspectRatio: aspectRatio, recenterOnScreen: false)
+            if !activeDeviceName.isEmpty {
+                panel.updateHint(deviceName: activeDeviceName)
+            }
+        case .dimensionsChanged(let aspectRatio):
+            panel.disableMirroringIfPossible()
+            panel.updateSize(forAspectRatio: aspectRatio, recenterOnScreen: false)
+        case .deviceDisconnected(let deviceName):
+            panel.updateHint(deviceName: "\(deviceName) 已断开，正在重连…")
+            let generation = previewGeneration
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                guard let self, self.previewGeneration == generation, let currentPanel = self.previewPanel else {
+                    return
+                }
+                if CameraManager.selectDevice(preferred: self.cameraManager.preferredCamera) != nil {
+                    self.startCameraForActivePanel(recenterOnScreen: false)
+                } else {
+                    self.cameraManager.stop()
+                    currentPanel.updateHint(deviceName: "\(deviceName) 已断开（无可用摄像头）")
+                }
+            }
+        case .runtimeError(let detail):
+            panel.updateHint(deviceName: "采集异常：\(detail)")
+        case .interrupted(let reason):
+            panel.updateHint(deviceName: reason)
+        case .interruptionEnded:
+            if !activeDeviceName.isEmpty {
+                panel.updateHint(deviceName: activeDeviceName)
             }
         }
     }
@@ -227,8 +299,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func closePreview(restoreFocus: Bool) {
-        isOpening = false
+        previewGeneration &+= 1
         isCapturing = false
+        activeDeviceName = ""
 
         cameraManager.stop()
 

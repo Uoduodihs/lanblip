@@ -252,23 +252,56 @@ final class PreviewPanel: NSPanel {
         return divider
     }
 
-    func updateHint(deviceName: String) {
-        deviceLabel.stringValue = deviceName
+    func disableMirroringIfPossible() {
         if let connection = previewLayer.connection, connection.isVideoMirroringSupported {
             connection.automaticallyAdjustsVideoMirroring = false
             connection.isVideoMirrored = false
         }
     }
 
-    func updateSize(forAspectRatio aspectRatio: CGFloat) {
-        let clampedAspect = min(max(aspectRatio, 0.75), 2.4)
-        let targetWidth: CGFloat = 640
-        let videoHeight = (targetWidth / clampedAspect).rounded()
+    func updateHint(deviceName: String) {
+        deviceLabel.stringValue = deviceName
+        disableMirroringIfPossible()
+    }
+
+    func updateSize(forAspectRatio aspectRatio: CGFloat, recenterOnScreen: Bool = true) {
+        let clampedAspect = min(max(aspectRatio, 0.45), 2.6)
+        let maxVideoWidth: CGFloat = 640
+        let maxVideoHeight: CGFloat = 540
+
+        let videoWidth: CGFloat
+        let videoHeight: CGFloat
+        if maxVideoWidth / clampedAspect <= maxVideoHeight {
+            videoWidth = maxVideoWidth
+            videoHeight = (maxVideoWidth / clampedAspect).rounded()
+        } else {
+            videoHeight = maxVideoHeight
+            videoWidth = (maxVideoHeight * clampedAspect).rounded()
+        }
+
         let totalHeight = videoHeight + Self.toolbarGap + Self.toolbarHeight
-        setContentSize(NSSize(width: targetWidth, height: totalHeight))
-        layoutIfNeeded()
-        previewLayer.frame = videoContainer.bounds
-        centerOnActiveScreen()
+        let previousCenter = NSPoint(x: frame.midX, y: frame.midY)
+
+        if abs(frame.width - videoWidth) > 1 || abs(frame.height - totalHeight) > 1 {
+            setContentSize(NSSize(width: videoWidth, height: totalHeight))
+            layoutIfNeeded()
+            previewLayer.frame = videoContainer.bounds
+            if recenterOnScreen {
+                centerOnActiveScreen()
+            } else {
+                var nextOrigin = NSPoint(
+                    x: (previousCenter.x - frame.width / 2).rounded(),
+                    y: (previousCenter.y - frame.height / 2).rounded()
+                )
+                if let visible = (screen ?? NSScreen.main)?.visibleFrame {
+                    nextOrigin.x = min(max(nextOrigin.x, visible.minX), max(visible.minX, visible.maxX - frame.width))
+                    nextOrigin.y = min(max(nextOrigin.y, visible.minY), max(visible.minY, visible.maxY - frame.height))
+                }
+                setFrameOrigin(nextOrigin)
+            }
+        } else if recenterOnScreen {
+            centerOnActiveScreen()
+        }
     }
 
     func centerOnActiveScreen() {
