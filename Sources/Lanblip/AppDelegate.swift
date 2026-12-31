@@ -87,8 +87,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             button.title = " \(RecordingTimeFormatter.clockString(elapsed))"
             button.toolTip = "Lanblip 录屏已暂停 (F4 停止)"
         default:
-            let img = NSImage(systemSymbolName: "camera.viewfinder", accessibilityDescription: "Lanblip")
-            img?.isTemplate = true
+            let img = StatusBarIcon.makeIdleIcon()
             button.image = img
             button.imagePosition = .imageOnly
             button.title = ""

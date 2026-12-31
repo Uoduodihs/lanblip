@@ -1,0 +1,181 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <!-- Squircle surface: rich deep pine-ink obsidian to dark teal-slate -->
+    <linearGradient id="iconSurface" x1="0" y1="0" x2="0.38" y2="1">
+      <stop offset="0%" stop-color="#233030" />
+      <stop offset="42%" stop-color="#141c1d" />
+      <stop offset="100%" stop-color="#0b1011" />
+    </linearGradient>
+
+    <!-- Subtle top-left satin studio sheen -->
+    <radialGradient id="topSheen" cx="30%" cy="12%" r="72%">
+      <stop offset="0%" stop-color="#8bb8a8" stop-opacity="0.17" />
+      <stop offset="50%" stop-color="#3a5d54" stop-opacity="0.05" />
+      <stop offset="100%" stop-color="#000000" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Smooth crimson ambient bloom behind the blip -->
+    <radialGradient id="blipAmbient" cx="607" cy="480" r="218" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ff4838" stop-opacity="0.36" />
+      <stop offset="28%" stop-color="#e02b22" stop-opacity="0.16" />
+      <stop offset="62%" stop-color="#8f1412" stop-opacity="0.04" />
+      <stop offset="100%" stop-color="#000000" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- macOS icon top-edge specular rim highlight -->
+    <linearGradient id="rimHighlight" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.34" />
+      <stop offset="20%" stop-color="#b4d2c7" stop-opacity="0.12" />
+      <stop offset="78%" stop-color="#000000" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.09" />
+    </linearGradient>
+
+    <!-- Calligraphic orchid blade gradients (moonlit silver-white to celadon jade) -->
+    <linearGradient id="bladeMain" x1="285" y1="747" x2="727" y2="278" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4e7d70" />
+      <stop offset="30%" stop-color="#8bbba9" />
+      <stop offset="70%" stop-color="#d7eae2" />
+      <stop offset="100%" stop-color="#f7fbf9" />
+    </linearGradient>
+
+    <linearGradient id="bladeLower" x1="305" y1="747" x2="760" y2="588" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#447065" />
+      <stop offset="36%" stop-color="#7fae9d" />
+      <stop offset="74%" stop-color="#cde4da" />
+      <stop offset="100%" stop-color="#f1f8f5" />
+    </linearGradient>
+
+    <linearGradient id="bladeLeft" x1="278" y1="734" x2="322" y2="258" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#355a52" />
+      <stop offset="36%" stop-color="#689889" />
+      <stop offset="76%" stop-color="#b5d6c9" />
+      <stop offset="100%" stop-color="#eaf4f0" />
+    </linearGradient>
+
+    <!-- Fine satin spine gloss along primary blade -->
+    <linearGradient id="spineGloss" x1="311" y1="694" x2="694" y2="285" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.0" />
+      <stop offset="45%" stop-color="#ffffff" stop-opacity="0.50" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.86" />
+    </linearGradient>
+
+    <!-- Luminous vermilion cinnabar blip sphere -->
+    <radialGradient id="blipOrb" cx="36%" cy="30%" r="70%">
+      <stop offset="0%" stop-color="#ff9c88" />
+      <stop offset="22%" stop-color="#fa4738" />
+      <stop offset="68%" stop-color="#d4211a" />
+      <stop offset="100%" stop-color="#87100e" />
+    </radialGradient>
+
+    <!-- Official macOS HIG subtle icon drop shadow inside the 100px transparent margin -->
+    <filter id="macIconShadow" x="-16%" y="-12%" width="132%" height="136%">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#000000" flood-opacity="0.30" />
+      <feDropShadow dx="0" dy="4" stdDeviation="5" flood-color="#000000" flood-opacity="0.18" />
+    </filter>
+
+    <!-- Depth shadow beneath the calligraphic blades -->
+    <filter id="bladeShadow" x="-25%" y="-25%" width="150%" height="150%">
+      <feDropShadow dx="0" dy="13" stdDeviation="16" flood-color="#020506" flood-opacity="0.54" />
+    </filter>
+
+    <!-- Soft bloom under blip orb -->
+    <filter id="softGlow" x="-150%" y="-150%" width="400%" height="400%">
+      <feGaussianBlur stdDeviation="26" />
+    </filter>
+
+    <!-- Apple HIG macOS squircle: 824x824 centered in 1024x1024 (x: 100..924, y: 100..924) -->
+    <path id="macSquircle" d="
+      M 293,100
+      L 731,100
+      C 824,100 863,108 890,134
+      C 916,161 924,200 924,293
+      L 924,731
+      C 924,824 916,863 890,890
+      C 863,916 824,924 731,924
+      L 293,924
+      C 200,924 161,916 134,890
+      C 108,863 100,824 100,731
+      L 100,293
+      C 100,200 108,161 134,134
+      C 161,108 200,100 293,100 Z
+    " />
+
+    <clipPath id="squircleClip">
+      <use href="#macSquircle" />
+    </clipPath>
+  </defs>
+
+  <!-- Squircle body with subtle macOS HIG drop shadow -->
+  <g filter="url(#macIconShadow)">
+    <use href="#macSquircle" fill="url(#iconSurface)" />
+  </g>
+
+  <!-- Interior clipped cleanly to squircle -->
+  <g clip-path="url(#squircleClip)">
+    <rect x="100" y="100" width="824" height="824" fill="url(#topSheen)" />
+
+    <!-- Subtle optical viewfinder corner guides -->
+    <g stroke="#9ec4b6" stroke-width="3" stroke-linecap="round" opacity="0.13" fill="none">
+      <path d="M 195,240 L 195,203 Q 195,195 203,195 L 240,195" />
+      <path d="M 829,240 L 829,203 Q 829,195 821,195 L 784,195" />
+      <path d="M 195,784 L 195,821 Q 195,829 203,829 L 240,829" />
+      <path d="M 829,784 L 829,821 Q 829,829 821,829 L 784,829" />
+    </g>
+
+    <!-- Warm crimson ambient glow behind the blip -->
+    <circle cx="607" cy="480" r="218" fill="url(#blipAmbient)" />
+
+    <!-- Emblem: Three poised calligraphic Chinese orchid ribbon strokes ("一笔兰心") -->
+    <g filter="url(#bladeShadow)">
+      <!-- Stroke 1: Slender upright-left orchid leaf -->
+      <path d="
+        M 306,723
+        C 266,623 248,499 272,383
+        C 284,324 306,277 340,237
+        C 318,288 303,346 301,412
+        C 297,512 317,618 335,707
+        C 330,726 313,734 306,723 Z
+      " fill="url(#bladeLeft)" opacity="0.89" />
+
+      <!-- Stroke 2: Primary sweeping orchid arch framing the Phoenix Eye -->
+      <path d="
+        M 319,766
+        C 314,636 340,499 409,396
+        C 478,295 583,248 726,264
+        C 607,282 512,338 449,427
+        C 388,512 356,626 348,755
+        C 346,776 322,781 319,766 Z
+      " fill="url(#bladeMain)" />
+
+      <!-- Stroke 3: Lower sweeping horizontal-diagonal blade (subtle "L" & cradles blip) -->
+      <path d="
+        M 367,750
+        C 449,758 544,744 633,699
+        C 699,666 752,620 787,565
+        C 739,607 678,644 604,670
+        C 525,699 446,710 372,713
+        C 354,715 348,746 367,750 Z
+      " fill="url(#bladeLower)" />
+
+      <!-- Sculptural satin highlight ridge along primary arch -->
+      <path d="
+        M 338,721
+        C 340,607 367,499 427,412
+        C 488,324 581,277 699,269
+      " fill="none" stroke="url(#spineGloss)" stroke-width="2.4" stroke-linecap="round" />
+    </g>
+
+    <!-- Luminous Vermilion Cinnabar "Blip" Sphere -->
+    <g>
+      <circle cx="607" cy="480" r="45" fill="#ff3c2e" opacity="0.46" filter="url(#softGlow)" />
+      <circle cx="607" cy="480" r="37" fill="url(#blipOrb)" />
+      <!-- Crisp glassy specular catchlight -->
+      <ellipse cx="595" cy="466" rx="11.2" ry="7.3" transform="rotate(-28 595 466)" fill="#ffffff" opacity="0.46" />
+      <circle cx="591" cy="462" r="3.7" fill="#ffffff" opacity="0.74" />
+    </g>
+
+    <!-- Crisp macOS inner specular rim -->
+    <use href="#macSquircle" fill="none" stroke="url(#rimHighlight)" stroke-width="4" />
+    <use href="#macSquircle" fill="none" stroke="#000000" stroke-width="1.5" opacity="0.42" />
+  </g>
+</svg>
