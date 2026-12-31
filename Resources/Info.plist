@@ -26,5 +26,7 @@
     <true/>
     <key>NSCameraUsageDescription</key>
     <string>Lanblip 需要访问摄像头以预览画面并将拍摄的照片复制到剪贴板。</string>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>Lanblip 需要屏幕录制权限以截取屏幕画面并进行标注和贴图。</string>
 </dict>
 </plist>

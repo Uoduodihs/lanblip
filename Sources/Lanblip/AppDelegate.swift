@@ -1,11 +1,15 @@
 import AppKit
 import AVFoundation
+import Carbon
+import ImageIO
+import UniformTypeIdentifiers
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private var hotKeyManager: HotKeyManager?
     private let cameraManager = CameraManager()
+    private let screenshotCoordinator = ScreenshotCoordinator()
 
     private var previewPanel: PreviewPanel?
     private var pinnedPanels: [PinnedImagePanel] = []
@@ -21,9 +25,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self?.handleCameraRuntimeEvent(event)
             }
         }
-        hotKeyManager = HotKeyManager { [weak self] in
-            self?.toggleCameraPreview()
+        screenshotCoordinator.onPinImage = { [weak self] pngData, screenRect in
+            self?.presentPinnedImage(pngData: pngData, frameInScreen: screenRect, preserveExactFrame: true)
         }
+        hotKeyManager = HotKeyManager(bindings: [
+            HotKeyManager.Binding(id: 1, keyCode: UInt32(kVK_F1), modifiers: 0) { [weak self] in
+                self?.toggleScreenshot()
+            },
+            HotKeyManager.Binding(id: 2, keyCode: UInt32(kVK_F2), modifiers: 0) { [weak self] in
+                self?.toggleCameraPreview()
+            },
+            HotKeyManager.Binding(id: 3, keyCode: UInt32(kVK_F3), modifiers: 0) { [weak self] in
+                self?.pinImageFromPasteboard()
+            },
+        ])
     }
 
     private func setupStatusItem() {
@@ -32,7 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let image = NSImage(systemSymbolName: "camera.viewfinder", accessibilityDescription: "Lanblip")
             image?.isTemplate = true
             button.image = image
-            button.toolTip = "Lanblip (F2 呼出相机)"
+            button.toolTip = "Lanblip (F1 截屏 · F2 相机 · F3 贴图)"
         }
 
         let menu = NSMenu()
@@ -43,6 +58,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
 
+        let screenshotItem = NSMenuItem(
+            title: screenshotCoordinator.isActive ? "退出截屏 (F1)" : "截屏 (F1)",
+            action: #selector(handleMenuScreenshot),
+            keyEquivalent: ""
+        )
+        screenshotItem.target = self
+        menu.addItem(screenshotItem)
+
         let openItem = NSMenuItem(
             title: previewPanel != nil ? "关闭相机预览 (F2)" : "呼出相机预览 (F2)",
             action: #selector(handleMenuToggle),
@@ -50,6 +73,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
         openItem.target = self
         menu.addItem(openItem)
+
+        let pinClipboardItem = NSMenuItem(
+            title: "从剪贴板贴图 (F3)",
+            action: #selector(handleMenuPinClipboard),
+            keyEquivalent: ""
+        )
+        pinClipboardItem.target = self
+        menu.addItem(pinClipboardItem)
 
         menu.addItem(.separator())
 
@@ -118,8 +149,97 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(quitItem)
     }
 
+    @objc private func handleMenuScreenshot() {
+        if screenshotCoordinator.isActive {
+            screenshotCoordinator.cancel()
+            return
+        }
+        if previewPanel != nil {
+            closePreview(restoreFocus: false)
+        }
+        // Let the status bar menu finish closing before freezing the screen
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 180_000_000)
+            self?.screenshotCoordinator.start()
+        }
+    }
+
     @objc private func handleMenuToggle() {
         toggleCameraPreview()
+    }
+
+    @objc private func handleMenuPinClipboard() {
+        pinImageFromPasteboard()
+    }
+
+    private func toggleScreenshot() {
+        if previewPanel != nil {
+            closePreview(restoreFocus: false)
+        }
+        screenshotCoordinator.toggle()
+    }
+
+    private func pinImageFromPasteboard() {
+        let pasteboard = NSPasteboard.general
+        let pngData: Data?
+        if let rawPNG = pasteboard.data(forType: .png) {
+            pngData = rawPNG
+        } else if let tiff = pasteboard.data(forType: .tiff),
+                  let rep = NSBitmapImageRep(data: tiff) {
+            pngData = rep.representation(using: .png, properties: [:])
+        } else if let image = NSImage(pasteboard: pasteboard),
+                  let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            let rep = NSBitmapImageRep(cgImage: cgImage)
+            pngData = rep.representation(using: .png, properties: [:])
+        } else {
+            pngData = nil
+        }
+
+        guard
+            let pngData,
+            let source = CGImageSourceCreateWithData(pngData as CFData, nil),
+            let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil),
+            cgImage.width > 0,
+            cgImage.height > 0
+        else {
+            NSSound.beep()
+            return
+        }
+
+        let mouseLocation = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first { NSMouseInRect(mouseLocation, $0.frame, false) } ?? NSScreen.main
+        let scale = screen?.backingScaleFactor ?? 2.0
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+
+        var width = CGFloat(cgImage.width) / scale
+        var height = CGFloat(cgImage.height) / scale
+        let maxW = visible.width * 0.85
+        let maxH = visible.height * 0.85
+        if width > maxW || height > maxH {
+            let ratio = min(maxW / width, maxH / height)
+            width = (width * ratio).rounded()
+            height = (height * ratio).rounded()
+        }
+
+        let originX = min(max(mouseLocation.x - width / 2, visible.minX + 12), max(visible.minX + 12, visible.maxX - width - 12))
+        let originY = min(max(mouseLocation.y - height / 2, visible.minY + 12), max(visible.minY + 12, visible.maxY - height - 12))
+        let targetRect = NSRect(x: originX.rounded(), y: originY.rounded(), width: width.rounded(), height: height.rounded())
+
+        presentPinnedImage(pngData: pngData, frameInScreen: targetRect, preserveExactFrame: true)
+    }
+
+    private func presentPinnedImage(pngData: Data, frameInScreen: NSRect, preserveExactFrame: Bool) {
+        if let pinned = PinnedImagePanel(
+            pngData: pngData,
+            frameInScreen: frameInScreen,
+            preserveExactFrame: preserveExactFrame
+        ) {
+            pinned.onClose = { [weak self] closed in
+                self?.pinnedPanels.removeAll { $0 === closed }
+            }
+            pinnedPanels.append(pinned)
+            pinned.orderFrontRegardless()
+        }
     }
 
     @objc private func selectCamera(_ sender: NSMenuItem) {
@@ -132,6 +252,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func quitApp() {
+        screenshotCoordinator.cancel()
         closePreview(restoreFocus: false)
         closeAllPins()
         NSApp.terminate(nil)
@@ -146,6 +267,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func toggleCameraPreview() {
+        if screenshotCoordinator.isActive {
+            screenshotCoordinator.cancel()
+        }
         if previewPanel != nil {
             closePreview(restoreFocus: true)
             return
@@ -283,14 +407,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 guard let self else { return }
                 self.isCapturing = false
                 self.closePreview(restoreFocus: true)
-
-                if let pinned = PinnedImagePanel(pngData: pngData, frameInScreen: targetFrame) {
-                    pinned.onClose = { [weak self] closed in
-                        self?.pinnedPanels.removeAll { $0 === closed }
-                    }
-                    self.pinnedPanels.append(pinned)
-                    pinned.orderFrontRegardless()
-                }
+                self.presentPinnedImage(pngData: pngData, frameInScreen: targetFrame, preserveExactFrame: false)
             }
         case .failure(let error):
             isCapturing = false

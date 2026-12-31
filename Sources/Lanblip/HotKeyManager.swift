@@ -3,32 +3,58 @@ import Foundation
 
 @MainActor
 final class HotKeyManager {
-    private nonisolated(unsafe) var hotKeyRef: EventHotKeyRef?
-    private nonisolated(unsafe) var eventHandlerRef: EventHandlerRef?
-    private let onTrigger: @MainActor () -> Void
-
-    init(keyCode: UInt32 = UInt32(kVK_F2), modifiers: UInt32 = 0, onTrigger: @escaping @MainActor () -> Void) {
-        self.onTrigger = onTrigger
-        register(keyCode: keyCode, modifiers: modifiers)
+    struct Binding {
+        let id: UInt32
+        let keyCode: UInt32
+        let modifiers: UInt32
+        let onTrigger: @MainActor () -> Void
     }
 
-    private func register(keyCode: UInt32, modifiers: UInt32) {
+    private nonisolated(unsafe) var hotKeyRefs: [EventHotKeyRef] = []
+    private nonisolated(unsafe) var eventHandlerRef: EventHandlerRef?
+    private var handlers: [UInt32: @MainActor () -> Void] = [:]
+
+    private static let signature: OSType = 0x4C424C50 // 'LBLP'
+
+    init(bindings: [Binding]) {
+        installEventHandler()
+        for binding in bindings {
+            register(binding)
+        }
+    }
+
+    private func installEventHandler() {
         var eventSpec = EventTypeSpec(
             eventClass: OSType(kEventClassKeyboard),
             eventKind: UInt32(kEventHotKeyPressed)
         )
 
         let selfPtr = Unmanaged.passUnretained(self).toOpaque()
-        let callback: EventHandlerUPP = { _, _, userData in
-            guard let userData else { return noErr }
+        let callback: EventHandlerUPP = { _, event, userData in
+            guard let userData, let event else { return noErr }
+            var hotKeyID = EventHotKeyID()
+            let status = GetEventParameter(
+                event,
+                EventParamName(kEventParamDirectObject),
+                EventParamType(typeEventHotKeyID),
+                nil,
+                MemoryLayout<EventHotKeyID>.size,
+                nil,
+                &hotKeyID
+            )
+            guard status == noErr, hotKeyID.signature == HotKeyManager.signature else {
+                return noErr
+            }
+
+            let id = hotKeyID.id
             let manager = Unmanaged<HotKeyManager>.fromOpaque(userData).takeUnretainedValue()
             Task { @MainActor in
-                manager.onTrigger()
+                manager.handlers[id]?()
             }
             return noErr
         }
 
-        let handlerStatus = InstallEventHandler(
+        InstallEventHandler(
             GetApplicationEventTarget(),
             callback,
             1,
@@ -36,22 +62,29 @@ final class HotKeyManager {
             selfPtr,
             &eventHandlerRef
         )
-        guard handlerStatus == noErr else { return }
+    }
 
-        let hotKeyID = EventHotKeyID(signature: 0x4C424C50, id: 1) // 'LBLP'
-        RegisterEventHotKey(
-            keyCode,
-            modifiers,
+    private func register(_ binding: Binding) {
+        guard eventHandlerRef != nil else { return }
+        var ref: EventHotKeyRef?
+        let hotKeyID = EventHotKeyID(signature: Self.signature, id: binding.id)
+        let status = RegisterEventHotKey(
+            binding.keyCode,
+            binding.modifiers,
             hotKeyID,
             GetApplicationEventTarget(),
             0,
-            &hotKeyRef
+            &ref
         )
+        if status == noErr, let ref {
+            hotKeyRefs.append(ref)
+            handlers[binding.id] = binding.onTrigger
+        }
     }
 
     deinit {
-        if let hotKeyRef {
-            UnregisterEventHotKey(hotKeyRef)
+        for ref in hotKeyRefs {
+            UnregisterEventHotKey(ref)
         }
         if let eventHandlerRef {
             RemoveEventHandler(eventHandlerRef)

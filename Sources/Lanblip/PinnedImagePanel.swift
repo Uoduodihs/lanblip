@@ -19,7 +19,7 @@ final class PinnedImagePanel: NSPanel {
     private var hoverTrackingArea: NSTrackingArea?
     private var isClosing = false
 
-    init?(pngData: Data, frameInScreen: NSRect) {
+    init?(pngData: Data, frameInScreen: NSRect, preserveExactFrame: Bool = false) {
         guard
             let source = CGImageSourceCreateWithData(pngData as CFData, nil),
             let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil),
@@ -33,23 +33,38 @@ final class PinnedImagePanel: NSPanel {
         let aspect = CGFloat(cgImage.width) / CGFloat(cgImage.height)
         self.imageAspectRatio = aspect
 
-        // Aspect-fit strictly inside the preview video frame so the pinned image is NEVER enlarged
-        let availableW = max(frameInScreen.width, 160)
-        let availableH = max(frameInScreen.height, 90)
         let fittedSize: NSSize
-        if availableW / availableH > aspect {
-            let h = availableH.rounded()
-            fittedSize = NSSize(width: (h * aspect).rounded(), height: h)
+        let origin: NSPoint
+        if preserveExactFrame {
+            fittedSize = NSSize(
+                width: max(frameInScreen.width.rounded(), 20),
+                height: max(frameInScreen.height.rounded(), 20)
+            )
+            origin = NSPoint(
+                x: frameInScreen.origin.x.rounded(),
+                y: frameInScreen.origin.y.rounded()
+            )
         } else {
-            let w = availableW.rounded()
-            fittedSize = NSSize(width: w, height: (w / aspect).rounded())
+            // Aspect-fit strictly inside the preview video frame so the pinned image is NEVER enlarged
+            let availableW = max(frameInScreen.width, 160)
+            let availableH = max(frameInScreen.height, 90)
+            if availableW / availableH > aspect {
+                let h = availableH.rounded()
+                fittedSize = NSSize(width: (h * aspect).rounded(), height: h)
+            } else {
+                let w = availableW.rounded()
+                fittedSize = NSSize(width: w, height: (w / aspect).rounded())
+            }
+            origin = NSPoint(
+                x: (frameInScreen.midX - fittedSize.width / 2).rounded(),
+                y: (frameInScreen.midY - fittedSize.height / 2).rounded()
+            )
         }
         self.baseSize = fittedSize
-        self.canvasView = PinnedCanvasView(cgImage: cgImage, frame: NSRect(origin: .zero, size: fittedSize))
-
-        let origin = NSPoint(
-            x: (frameInScreen.midX - fittedSize.width / 2).rounded(),
-            y: (frameInScreen.midY - fittedSize.height / 2).rounded()
+        self.canvasView = PinnedCanvasView(
+            cgImage: cgImage,
+            frame: NSRect(origin: .zero, size: fittedSize),
+            cornerRadius: preserveExactFrame ? 2 : 8
         )
 
         super.init(
@@ -414,11 +429,11 @@ private final class PinnedCanvasView: NSView {
     private var dragStartMouseScreen: NSPoint?
     private var dragStartWindowOrigin: NSPoint?
 
-    init(cgImage: CGImage, frame: NSRect) {
+    init(cgImage: CGImage, frame: NSRect, cornerRadius: CGFloat = 8) {
         super.init(frame: frame)
         wantsLayer = true
         layer?.backgroundColor = NSColor.black.cgColor
-        layer?.cornerRadius = 8
+        layer?.cornerRadius = cornerRadius
         layer?.masksToBounds = true
         layer?.borderWidth = 1
         layer?.borderColor = NSColor.white.withAlphaComponent(0.24).cgColor
