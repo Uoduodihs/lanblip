@@ -70,7 +70,20 @@ final class RecordingPreviewPanel: NSPanel {
         )
         self.timelineView = FilmstripTimelineView(editPlan: initialPlan)
 
-        if recording.pixelSize.width <= 960 {
+        let prefs = AppPreferences.shared
+        self.format = prefs.lastExportFormat
+        self.gifSettings = GifExportSettings(
+            fps: prefs.lastGifFPS,
+            maxWidth: prefs.lastGifMaxWidth,
+            speed: prefs.lastGifSpeed,
+            enginePreference: prefs.lastGifEnginePreference
+        )
+        self.mp4Settings = Mp4ExportSettings(
+            speed: prefs.lastMp4Speed,
+            includeAudio: true
+        )
+
+        if let maxW = self.gifSettings.maxWidth, recording.pixelSize.width <= CGFloat(maxW) {
             self.gifSettings.maxWidth = nil
         }
 
@@ -162,7 +175,7 @@ final class RecordingPreviewPanel: NSPanel {
         root.layer?.borderColor = NSColor.white.withAlphaComponent(0.18).cgColor
 
         // 1. Header bar
-        formatControl.selectedSegment = 0
+        formatControl.selectedSegment = (format == .gif) ? 0 : 1
         formatControl.segmentStyle = .rounded
         formatControl.controlSize = .small
         formatControl.target = self
@@ -711,6 +724,7 @@ final class RecordingPreviewPanel: NSPanel {
             ) { [weak self] idx in
                 guard let self else { return }
                 self.gifSettings.fps = fpsChoices[idx]
+                AppPreferences.shared.lastGifFPS = fpsChoices[idx]
                 self.rebuildSettingsRow()
                 self.scheduleAutoExport(immediate: false)
             }
@@ -725,6 +739,7 @@ final class RecordingPreviewPanel: NSPanel {
             ) { [weak self] idx in
                 guard let self else { return }
                 self.gifSettings.maxWidth = widthChoices[idx].1
+                AppPreferences.shared.lastGifMaxWidth = widthChoices[idx].1
                 self.rebuildSettingsRow()
                 self.scheduleAutoExport(immediate: false)
             }
@@ -740,6 +755,7 @@ final class RecordingPreviewPanel: NSPanel {
             ) { [weak self] idx in
                 guard let self else { return }
                 self.gifSettings.speed = speeds[idx]
+                AppPreferences.shared.lastGifSpeed = speeds[idx]
                 self.applyPlaybackRate(for: self.currentPlayheadSeconds)
                 self.updateMetaAndTimeLabels()
                 self.rebuildSettingsRow()
@@ -755,7 +771,9 @@ final class RecordingPreviewPanel: NSPanel {
                     toolTip: "点击切换 GIF 编码引擎（ffmpeg 高画质调色板 / 纯 Swift 原生引擎）"
                 ) { [weak self] in
                     guard let self else { return }
-                    self.gifSettings.enginePreference = (self.gifSettings.enginePreference == .auto) ? .nativeOnly : .auto
+                    let next: GifEncoderPreference = (self.gifSettings.enginePreference == .auto) ? .nativeOnly : .auto
+                    self.gifSettings.enginePreference = next
+                    AppPreferences.shared.lastGifEnginePreference = next
                     self.rebuildSettingsRow()
                     self.scheduleAutoExport(immediate: true)
                 }
@@ -773,6 +791,7 @@ final class RecordingPreviewPanel: NSPanel {
             ) { [weak self] idx in
                 guard let self else { return }
                 self.mp4Settings.speed = speeds[idx]
+                AppPreferences.shared.lastMp4Speed = speeds[idx]
                 self.applyPlaybackRate(for: self.currentPlayheadSeconds)
                 self.updateMetaAndTimeLabels()
                 self.rebuildSettingsRow()
@@ -854,6 +873,7 @@ final class RecordingPreviewPanel: NSPanel {
         let next: RecordingExportFormat = (formatControl.selectedSegment == 0) ? .gif : .mp4
         guard next != format else { return }
         format = next
+        AppPreferences.shared.lastExportFormat = next
         applyPlaybackRate(for: currentPlayheadSeconds)
         updateMetaAndTimeLabels()
         rebuildSettingsRow()
@@ -990,6 +1010,7 @@ final class RecordingPreviewPanel: NSPanel {
 
             let panel = NSSavePanel()
             panel.allowedContentTypes = [artifact.format == .gif ? .gif : .mpeg4Movie]
+            panel.directoryURL = AppPreferences.shared.resolvedSaveDirectoryURL
             let formatter = DateFormatter()
             formatter.dateFormat = "yyyyMMdd-HHmmss"
             let ext = artifact.format == .gif ? "gif" : "mp4"

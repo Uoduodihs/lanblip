@@ -487,11 +487,12 @@ final class CameraManager: NSObject, @unchecked Sendable {
                 return
             }
 
-            // Strictly disable mirroring for physical objects / notes / whiteboards / PCBs
+            // Honor user's camera preview mirror preference (default false for physical objects / notes / whiteboards)
+            let mirrorPreview = UserDefaults.standard.bool(forKey: "com.lanblip.camera.mirrorPreview.v1")
             let videoConnection = videoOutput.connection(with: .video)
             if let videoConnection, videoConnection.isVideoMirroringSupported {
                 videoConnection.automaticallyAdjustsVideoMirroring = false
-                videoConnection.isVideoMirrored = false
+                videoConnection.isVideoMirrored = mirrorPreview
             }
 
             self.session.commitConfiguration()

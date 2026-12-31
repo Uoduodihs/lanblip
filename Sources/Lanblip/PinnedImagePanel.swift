@@ -302,6 +302,7 @@ final class PinnedImagePanel: NSPanel {
     private func saveAsPNG() {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png]
+        panel.directoryURL = AppPreferences.shared.resolvedSaveDirectoryURL
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyyMMdd-HHmmss"
         panel.nameFieldStringValue = "Lanblip-\(formatter.string(from: Date())).png"

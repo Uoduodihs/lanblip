@@ -255,7 +255,7 @@ final class PreviewPanel: NSPanel {
     func disableMirroringIfPossible() {
         if let connection = previewLayer.connection, connection.isVideoMirroringSupported {
             connection.automaticallyAdjustsVideoMirroring = false
-            connection.isVideoMirrored = false
+            connection.isVideoMirrored = AppPreferences.shared.mirrorCameraPreview
         }
     }
 

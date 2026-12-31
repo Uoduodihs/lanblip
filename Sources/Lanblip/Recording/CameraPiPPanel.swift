@@ -31,9 +31,9 @@ final class CameraPiPPanel: NSPanel {
     private let statusLabel = NSTextField(labelWithString: "")
     private var hoverTrackingArea: NSTrackingArea?
 
-    private var shape: CameraPiPShape = .circle
-    private var baseDiameter: CGFloat = 176
-    private var isMirrored: Bool = true
+    private var shape: CameraPiPShape = AppPreferences.shared.pipShape
+    private var baseDiameter: CGFloat = AppPreferences.shared.pipDiameter
+    private var isMirrored: Bool = AppPreferences.shared.pipMirrored
 
     init(session: AVCaptureSession, anchorRegion: CGRect?) {
         let layer = AVCaptureVideoPreviewLayer(session: session)
@@ -207,6 +207,7 @@ final class CameraPiPPanel: NSPanel {
     @objc private func selectShapeMenu(_ sender: NSMenuItem) {
         if let next = CameraPiPShape(rawValue: sender.tag) {
             shape = next
+            AppPreferences.shared.pipShape = next
             applyShapeAndSizing(preserveCenter: true)
         }
     }
@@ -221,11 +222,13 @@ final class CameraPiPPanel: NSPanel {
 
     private func cycleShape() {
         shape = shape.next
+        AppPreferences.shared.pipShape = shape
         applyShapeAndSizing(preserveCenter: true)
     }
 
     private func toggleMirror() {
         isMirrored.toggle()
+        AppPreferences.shared.pipMirrored = isMirrored
         applyMirroring()
     }
 
@@ -277,6 +280,7 @@ final class CameraPiPPanel: NSPanel {
         let next = min(max(baseDiameter + step, 110), 340).rounded()
         guard abs(next - baseDiameter) >= 1 else { return }
         baseDiameter = next
+        AppPreferences.shared.pipDiameter = next
         applyShapeAndSizing(preserveCenter: true)
     }
 }

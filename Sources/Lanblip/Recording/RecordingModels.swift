@@ -392,7 +392,7 @@ enum RecordingError: Error, LocalizedError {
     var errorDescription: String? {
         switch self {
         case .screenPermissionDenied:
-            return "未获得屏幕录制权限，请在「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许 Lanblip。\n\n提示：重新编译后若列表中已勾选旧版 Lanblip，请先选中并点左下角「-」移除，再重新添加并重启 Lanblip。"
+            return "未获得屏幕录制权限，请在「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许 Lanblip。\n\n提示：若列表中已勾选 Lanblip 仍无法录制，请先取消再重新勾选，然后重启 Lanblip。"
         case .microphonePermissionDenied:
             return "未获得麦克风权限，请在「系统设置 → 隐私与安全性 → 麦克风」中允许 Lanblip。"
         case .displayNotFound:

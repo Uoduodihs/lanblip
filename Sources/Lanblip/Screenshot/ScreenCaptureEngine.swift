@@ -11,7 +11,7 @@ enum ScreenCaptureError: Error, LocalizedError {
     var errorDescription: String? {
         switch self {
         case .permissionDenied:
-            return "未获得屏幕录制权限，请在「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许 Lanblip。\n\n提示：重新编译后若列表中已勾选旧版 Lanblip，请先选中并点左下角「-」移除，再重新添加并重启 Lanblip。"
+            return "未获得屏幕录制权限，请在「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许 Lanblip。\n\n提示：若列表中已勾选 Lanblip 仍无法截取，请先取消再重新勾选，然后重启 Lanblip。"
         case .noDisplaysAvailable:
             return "未检测到可截取的显示器。"
         case .captureFailed(let detail):
@@ -226,7 +226,7 @@ enum ScreenCaptureEngine {
 
     /// Capture all active displays simultaneously using ScreenCaptureKit along with on-screen window geometry.
     @MainActor
-    static func captureAllDisplays() async throws -> [CapturedDisplay] {
+    static func captureAllDisplays(showsCursor: Bool = false) async throws -> [CapturedDisplay] {
         let screens = NSScreen.screens
         guard !screens.isEmpty else {
             throw ScreenCaptureError.noDisplaysAvailable
@@ -276,7 +276,7 @@ enum ScreenCaptureEngine {
             let config = SCStreamConfiguration()
             config.width = max(Int((desc.frame.width * desc.backingScaleFactor).rounded()), 1)
             config.height = max(Int((desc.frame.height * desc.backingScaleFactor).rounded()), 1)
-            config.showsCursor = false
+            config.showsCursor = showsCursor
             config.capturesAudio = false
             config.scalesToFit = false
             config.pixelFormat = kCVPixelFormatType_32BGRA

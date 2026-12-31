@@ -13,7 +13,7 @@ final class ScreenshotToolbarController {
     var onCopy: (() -> Void)?
 
     private(set) var activeTool: AnnotationTool?
-    private(set) var settings = ToolSettings()
+    private(set) var settings: ToolSettings = AppPreferences.shared.loadSavedToolSettings()
 
     let mainBar = NSVisualEffectView()
     let subBar = NSVisualEffectView()
@@ -86,6 +86,7 @@ final class ScreenshotToolbarController {
 
     func updateSettings(_ nextSettings: ToolSettings) {
         settings = nextSettings
+        AppPreferences.shared.saveToolSettings(nextSettings)
         if activeTool != nil {
             rebuildSubBar()
             if let hostView, !mainBar.isHidden {
@@ -372,6 +373,7 @@ final class ScreenshotToolbarController {
                 onClick: { [weak self] in
                     guard let self else { return }
                     self.settings.sizeIndex = idx
+                    AppPreferences.shared.saveToolSettings(self.settings)
                     self.rebuildSubBar()
                     self.onSettingsChanged?(self.settings)
                 }
@@ -392,6 +394,7 @@ final class ScreenshotToolbarController {
                 onClick: { [weak self] in
                     guard let self else { return }
                     self.settings.shapeFillMode = .stroke
+                    AppPreferences.shared.saveToolSettings(self.settings)
                     self.rebuildSubBar()
                     self.onSettingsChanged?(self.settings)
                 }
@@ -403,6 +406,7 @@ final class ScreenshotToolbarController {
                 onClick: { [weak self] in
                     guard let self else { return }
                     self.settings.shapeFillMode = .fill
+                    AppPreferences.shared.saveToolSettings(self.settings)
                     self.rebuildSubBar()
                     self.onSettingsChanged?(self.settings)
                 }
@@ -417,6 +421,7 @@ final class ScreenshotToolbarController {
                 onClick: { [weak self] in
                     guard let self else { return }
                     self.settings.arrowStyle = .arrow
+                    AppPreferences.shared.saveToolSettings(self.settings)
                     self.rebuildSubBar()
                     self.onSettingsChanged?(self.settings)
                 }
@@ -428,6 +433,7 @@ final class ScreenshotToolbarController {
                 onClick: { [weak self] in
                     guard let self else { return }
                     self.settings.arrowStyle = .line
+                    AppPreferences.shared.saveToolSettings(self.settings)
                     self.rebuildSubBar()
                     self.onSettingsChanged?(self.settings)
                 }
@@ -442,6 +448,7 @@ final class ScreenshotToolbarController {
                 onClick: { [weak self] in
                     guard let self else { return }
                     self.settings.mosaicMode = .pixelate
+                    AppPreferences.shared.saveToolSettings(self.settings)
                     self.rebuildSubBar()
                     self.onSettingsChanged?(self.settings)
                 }
@@ -453,6 +460,7 @@ final class ScreenshotToolbarController {
                 onClick: { [weak self] in
                     guard let self else { return }
                     self.settings.mosaicMode = .blur
+                    AppPreferences.shared.saveToolSettings(self.settings)
                     self.rebuildSubBar()
                     self.onSettingsChanged?(self.settings)
                 }
@@ -465,6 +473,7 @@ final class ScreenshotToolbarController {
                 onClick: { [weak self] in
                     guard let self else { return }
                     self.settings.mosaicShape = .rect
+                    AppPreferences.shared.saveToolSettings(self.settings)
                     self.rebuildSubBar()
                     self.onSettingsChanged?(self.settings)
                 }
@@ -476,6 +485,7 @@ final class ScreenshotToolbarController {
                 onClick: { [weak self] in
                     guard let self else { return }
                     self.settings.mosaicShape = .brush
+                    AppPreferences.shared.saveToolSettings(self.settings)
                     self.rebuildSubBar()
                     self.onSettingsChanged?(self.settings)
                 }
@@ -490,6 +500,7 @@ final class ScreenshotToolbarController {
                 onClick: { [weak self] in
                     guard let self else { return }
                     self.settings.textBold.toggle()
+                    AppPreferences.shared.saveToolSettings(self.settings)
                     self.rebuildSubBar()
                     self.onSettingsChanged?(self.settings)
                 }
@@ -501,6 +512,7 @@ final class ScreenshotToolbarController {
                 onClick: { [weak self] in
                     guard let self else { return }
                     self.settings.textHasBackground.toggle()
+                    AppPreferences.shared.saveToolSettings(self.settings)
                     self.rebuildSubBar()
                     self.onSettingsChanged?(self.settings)
                 }
@@ -523,6 +535,7 @@ final class ScreenshotToolbarController {
                     onClick: { [weak self] in
                         guard let self else { return }
                         self.settings.colorIndex = idx
+                        AppPreferences.shared.saveToolSettings(self.settings)
                         self.rebuildSubBar()
                         self.onSettingsChanged?(self.settings)
                     }

@@ -7,15 +7,58 @@ import ImageIO
 import UniformTypeIdentifiers
 import VideoToolbox
 
+struct FfmpegInspection: Equatable, Sendable {
+    let executableURL: URL?
+    let sourceLabel: String
+
+    var isAvailable: Bool {
+        executableURL != nil
+    }
+}
+
 enum FfmpegLocator {
-    static let executableURL: URL? = locate()
+    private static let customPathDefaultsKey = "com.lanblip.export.customFfmpegPath.v1"
+
+    static var appSupportBinURL: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
+        return base
+            .appendingPathComponent("Lanblip", isDirectory: true)
+            .appendingPathComponent("bin", isDirectory: true)
+            .appendingPathComponent("ffmpeg", isDirectory: false)
+    }
+
+    static var executableURL: URL? {
+        inspect().executableURL
+    }
 
     static var isAvailable: Bool {
         executableURL != nil
     }
 
-    private static func locate() -> URL? {
+    static func inspect(customPath: String? = nil) -> FfmpegInspection {
         let fm = FileManager.default
+        let resolvedCustom = (customPath ?? UserDefaults.standard.string(forKey: customPathDefaultsKey))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if let resolvedCustom, !resolvedCustom.isEmpty {
+            let expanded = (resolvedCustom as NSString).expandingTildeInPath
+            if fm.isExecutableFile(atPath: expanded) {
+                return FfmpegInspection(executableURL: URL(fileURLWithPath: expanded), sourceLabel: "自定义路径")
+            }
+        }
+
+        if let bundled = Bundle.main.resourceURL?.appendingPathComponent("bin/ffmpeg"),
+           fm.isExecutableFile(atPath: bundled.path)
+        {
+            return FfmpegInspection(executableURL: bundled, sourceLabel: "应用内置")
+        }
+
+        let appSupport = appSupportBinURL
+        if fm.isExecutableFile(atPath: appSupport.path) {
+            return FfmpegInspection(executableURL: appSupport, sourceLabel: "Lanblip 组件目录")
+        }
+
         var candidates: [String] = [
             "/opt/homebrew/bin/ffmpeg",
             "/usr/local/bin/ffmpeg",
@@ -34,10 +77,14 @@ enum FfmpegLocator {
 
         for path in candidates {
             if fm.isExecutableFile(atPath: path) {
-                return URL(fileURLWithPath: path)
+                let label = path.contains("homebrew") || path.hasPrefix("/usr/local/bin")
+                    ? "系统 / Homebrew"
+                    : "系统 PATH"
+                return FfmpegInspection(executableURL: URL(fileURLWithPath: path), sourceLabel: label)
             }
         }
-        return nil
+
+        return FfmpegInspection(executableURL: nil, sourceLabel: "未检测到")
     }
 }
 

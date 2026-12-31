@@ -152,7 +152,16 @@ final class ScreenRecordingEngine: NSObject, @unchecked Sendable {
         var micInput: AVAssetWriterInput?
         var createdMicSession: AVCaptureSession?
         if options.capturesMicrophone {
-            if let micDevice = AVCaptureDevice.default(for: .audio) {
+            let preferredMicID = UserDefaults.standard.string(forKey: "com.lanblip.recording.preferredMicID.v1")
+            let selectedMic: AVCaptureDevice?
+            if let preferredMicID, !preferredMicID.isEmpty,
+               let matched = AVCaptureDevice(uniqueID: preferredMicID)
+            {
+                selectedMic = matched
+            } else {
+                selectedMic = AVCaptureDevice.default(for: .audio)
+            }
+            if let micDevice = selectedMic {
                 let session = AVCaptureSession()
                 session.beginConfiguration()
                 if let deviceInput = try? AVCaptureDeviceInput(device: micDevice),

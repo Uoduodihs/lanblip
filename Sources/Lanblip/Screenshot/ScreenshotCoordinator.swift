@@ -35,7 +35,8 @@ final class ScreenshotCoordinator {
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                let capturedDisplays = try await ScreenCaptureEngine.captureAllDisplays()
+                let showsCursor = AppPreferences.shared.includeCursorInScreenshot
+                let capturedDisplays = try await ScreenCaptureEngine.captureAllDisplays(showsCursor: showsCursor)
                 guard self.isLaunching else { return }
                 self.isLaunching = false
                 self.presentOverlays(for: capturedDisplays)
@@ -141,6 +142,12 @@ final class ScreenshotCoordinator {
 
         tearDownOverlays()
         restorePreviousApp()
+        if AppPreferences.shared.playSoundOnCopy {
+            NSSound(named: NSSound.Name("Tink"))?.play()
+        }
+        if AppPreferences.shared.showHUDOnCopy {
+            CopyFeedbackHUD.shared.show(message: "截图已复制到剪贴板")
+        }
         onSessionEnded?()
     }
 
@@ -206,6 +213,7 @@ final class ScreenshotCoordinator {
 
         let savePanel = NSSavePanel()
         savePanel.allowedContentTypes = [.png]
+        savePanel.directoryURL = AppPreferences.shared.resolvedSaveDirectoryURL
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyyMMdd-HHmmss"
         savePanel.nameFieldStringValue = "Lanblip-Screenshot-\(formatter.string(from: Date())).png"

@@ -13,13 +13,49 @@ final class HotKeyManager {
     private nonisolated(unsafe) var hotKeyRefs: [EventHotKeyRef] = []
     private nonisolated(unsafe) var eventHandlerRef: EventHandlerRef?
     private var handlers: [UInt32: @MainActor () -> Void] = [:]
+    private var currentBindings: [Binding] = []
+    private var isSuspended = false
+
+    private(set) var failedBindingIDs: Set<UInt32> = []
 
     private static let signature: OSType = 0x4C424C50 // 'LBLP'
 
     init(bindings: [Binding]) {
         installEventHandler()
+        _ = reload(bindings: bindings)
+    }
+
+    @discardableResult
+    func reload(bindings: [Binding]) -> Set<UInt32> {
+        currentBindings = bindings
+        unregisterAll()
+        failedBindingIDs.removeAll()
+
+        guard !isSuspended else {
+            return failedBindingIDs
+        }
+
         for binding in bindings {
-            register(binding)
+            if !register(binding) {
+                failedBindingIDs.insert(binding.id)
+            }
+        }
+        return failedBindingIDs
+    }
+
+    /// Temporarily suspends global hotkeys (e.g. while recording a new shortcut in Settings).
+    func setSuspended(_ suspended: Bool) {
+        guard isSuspended != suspended else { return }
+        isSuspended = suspended
+        if suspended {
+            unregisterAll()
+        } else {
+            failedBindingIDs.removeAll()
+            for binding in currentBindings {
+                if !register(binding) {
+                    failedBindingIDs.insert(binding.id)
+                }
+            }
         }
     }
 
@@ -64,8 +100,16 @@ final class HotKeyManager {
         )
     }
 
-    private func register(_ binding: Binding) {
-        guard eventHandlerRef != nil else { return }
+    private func unregisterAll() {
+        for ref in hotKeyRefs {
+            UnregisterEventHotKey(ref)
+        }
+        hotKeyRefs.removeAll()
+        handlers.removeAll()
+    }
+
+    private func register(_ binding: Binding) -> Bool {
+        guard eventHandlerRef != nil else { return false }
         var ref: EventHotKeyRef?
         let hotKeyID = EventHotKeyID(signature: Self.signature, id: binding.id)
         let status = RegisterEventHotKey(
@@ -79,7 +123,9 @@ final class HotKeyManager {
         if status == noErr, let ref {
             hotKeyRefs.append(ref)
             handlers[binding.id] = binding.onTrigger
+            return true
         }
+        return false
     }
 
     deinit {

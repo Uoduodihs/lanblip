@@ -6,11 +6,33 @@ import UniformTypeIdentifiers
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private static let reopenNotificationName = Notification.Name("com.lanblip.app.reopen")
+
     private var statusItem: NSStatusItem!
     private var hotKeyManager: HotKeyManager?
     private let cameraManager = CameraManager()
     private let screenshotCoordinator = ScreenshotCoordinator()
     private lazy var recordingCoordinator = RecordingCoordinator(cameraManager: cameraManager)
+    private lazy var settingsWindowController: SettingsWindowController = {
+        let controller = SettingsWindowController()
+        controller.failedHotKeyIDsProvider = { [weak self] in
+            self?.hotKeyManager?.failedBindingIDs ?? []
+        }
+        controller.onSuspendHotKeys = { [weak self] suspended in
+            self?.hotKeyManager?.setSuspended(suspended)
+        }
+        controller.onHotKeysChanged = { [weak self] in
+            self?.reloadHotKeys()
+        }
+        controller.onCameraPreferenceChanged = { [weak self] pref in
+            self?.applyCameraPreference(pref)
+        }
+        controller.onOpenOnboarding = { [weak self] in
+            self?.showOnboarding()
+        }
+        return controller
+    }()
+    private var onboardingWindowController: OnboardingWindowController?
 
     private var previewPanel: PreviewPanel?
     private var pinnedPanels: [PinnedImagePanel] = []
@@ -18,9 +40,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var isCapturing = false
     private var previewGeneration: UInt64 = 0
     private var activeDeviceName: String = ""
+    private var distributedReopenObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if terminateIfAlreadyRunning() {
+            return
+        }
+
+        // Restore persisted camera preference
+        cameraManager.preferredCamera = AppPreferences.shared.preferredCamera
+
         setupStatusItem()
+        installReopenObserver()
+
         cameraManager.onRuntimeEvent = { [weak self] event in
             Task { @MainActor [weak self] in
                 self?.handleCameraRuntimeEvent(event)
@@ -40,20 +72,105 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         recordingCoordinator.onPhaseChanged = { [weak self] phase in
             self?.updateStatusItemAppearance(for: phase)
         }
-        hotKeyManager = HotKeyManager(bindings: [
-            HotKeyManager.Binding(id: 1, keyCode: UInt32(kVK_F1), modifiers: 0) { [weak self] in
+
+        hotKeyManager = HotKeyManager(bindings: buildHotKeyBindings())
+        updateStatusItemAppearance(for: .idle)
+
+        if !AppPreferences.shared.hasCompletedOnboarding {
+            showOnboarding()
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if let observer = distributedReopenObserver {
+            DistributedNotificationCenter.default().removeObserver(observer)
+            distributedReopenObserver = nil
+        }
+    }
+
+    private func terminateIfAlreadyRunning() -> Bool {
+        guard let bundleID = Bundle.main.bundleIdentifier else { return false }
+        let currentPID = ProcessInfo.processInfo.processIdentifier
+        let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+            .filter { $0.processIdentifier != currentPID }
+        guard !others.isEmpty else { return false }
+
+        DistributedNotificationCenter.default().postNotificationName(
+            Self.reopenNotificationName,
+            object: bundleID,
+            userInfo: nil,
+            deliverImmediately: true
+        )
+        NSApp.terminate(nil)
+        return true
+    }
+
+    private func installReopenObserver() {
+        let bundleID = Bundle.main.bundleIdentifier
+        distributedReopenObserver = DistributedNotificationCenter.default().addObserver(
+            forName: Self.reopenNotificationName,
+            object: bundleID,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                CopyFeedbackHUD.shared.show(message: "Lanblip 已在顶部菜单栏运行", symbolName: "menubar.rectangle")
+                self?.openSettings(tab: .general)
+            }
+        }
+    }
+
+    private func buildHotKeyBindings() -> [HotKeyManager.Binding] {
+        let prefs = AppPreferences.shared
+        var bindings: [HotKeyManager.Binding] = []
+
+        if let combo = prefs.hotKey(for: .screenshot) {
+            bindings.append(HotKeyManager.Binding(id: HotKeyAction.screenshot.id, keyCode: combo.keyCode, modifiers: combo.modifiers) { [weak self] in
                 self?.toggleScreenshot()
-            },
-            HotKeyManager.Binding(id: 2, keyCode: UInt32(kVK_F2), modifiers: 0) { [weak self] in
+            })
+        }
+        if let combo = prefs.hotKey(for: .cameraPreview) {
+            bindings.append(HotKeyManager.Binding(id: HotKeyAction.cameraPreview.id, keyCode: combo.keyCode, modifiers: combo.modifiers) { [weak self] in
                 self?.toggleCameraPreview()
-            },
-            HotKeyManager.Binding(id: 3, keyCode: UInt32(kVK_F3), modifiers: 0) { [weak self] in
+            })
+        }
+        if let combo = prefs.hotKey(for: .pinClipboard) {
+            bindings.append(HotKeyManager.Binding(id: HotKeyAction.pinClipboard.id, keyCode: combo.keyCode, modifiers: combo.modifiers) { [weak self] in
                 self?.pinImageFromPasteboard()
-            },
-            HotKeyManager.Binding(id: 4, keyCode: UInt32(kVK_F4), modifiers: 0) { [weak self] in
+            })
+        }
+        if let combo = prefs.hotKey(for: .screenRecording) {
+            bindings.append(HotKeyManager.Binding(id: HotKeyAction.screenRecording.id, keyCode: combo.keyCode, modifiers: combo.modifiers) { [weak self] in
                 self?.toggleScreenRecording()
-            },
-        ])
+            })
+        }
+        return bindings
+    }
+
+    private func reloadHotKeys() {
+        hotKeyManager?.reload(bindings: buildHotKeyBindings())
+        updateStatusItemAppearance(for: recordingCoordinator.phase)
+        settingsWindowController.refreshConflictBadges()
+        onboardingWindowController?.refreshState()
+    }
+
+    private func openSettings(tab: SettingsTab? = nil) {
+        settingsWindowController.show(tab: tab)
+    }
+
+    private func showOnboarding() {
+        let controller = onboardingWindowController ?? {
+            let c = OnboardingWindowController()
+            c.onApplyOptionPreset = { [weak self] in
+                AppPreferences.shared.applyHotKeyPreset(.optionNumbers)
+                self?.reloadHotKeys()
+            }
+            c.onOpenShortcutsSettings = { [weak self] in
+                self?.openSettings(tab: .shortcuts)
+            }
+            self.onboardingWindowController = c
+            return c
+        }()
+        controller.show()
     }
 
     private func setupStatusItem() {
@@ -67,6 +184,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func updateStatusItemAppearance(for phase: RecordingSessionPhase) {
         guard let button = statusItem?.button else { return }
+        let prefs = AppPreferences.shared
+        let recKey = prefs.displayShortcut(for: .screenRecording)
         switch phase {
         case .recording(let elapsed):
             let cfg = NSImage.SymbolConfiguration(paletteColors: [.systemRed])
@@ -76,7 +195,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             button.image = img
             button.imagePosition = .imageLeading
             button.title = " \(RecordingTimeFormatter.clockString(elapsed))"
-            button.toolTip = "Lanblip 正在录屏 (F4 停止)"
+            button.toolTip = "Lanblip 正在录屏 (\(recKey) 停止)"
         case .paused(let elapsed):
             let cfg = NSImage.SymbolConfiguration(paletteColors: [.systemOrange])
             let img = NSImage(systemSymbolName: "pause.circle.fill", accessibilityDescription: "录屏已暂停")?
@@ -85,31 +204,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             button.image = img
             button.imagePosition = .imageLeading
             button.title = " \(RecordingTimeFormatter.clockString(elapsed))"
-            button.toolTip = "Lanblip 录屏已暂停 (F4 停止)"
+            button.toolTip = "Lanblip 录屏已暂停 (\(recKey) 停止)"
         default:
             let img = StatusBarIcon.makeIdleIcon()
             button.image = img
             button.imagePosition = .imageOnly
             button.title = ""
-            button.toolTip = "Lanblip (F1 截屏 · F2 相机 · F3 贴图 · F4 录屏)"
+            let sKey = prefs.displayShortcut(for: .screenshot)
+            let cKey = prefs.displayShortcut(for: .cameraPreview)
+            let pKey = prefs.displayShortcut(for: .pinClipboard)
+            button.toolTip = "Lanblip (\(sKey) 截屏 · \(cKey) 相机 · \(pKey) 贴图 · \(recKey) 录屏)"
         }
+    }
+
+    private func shortcutSuffix(for action: HotKeyAction) -> String {
+        guard let combo = AppPreferences.shared.hotKey(for: action) else { return "" }
+        return " (\(combo.displayString))"
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
 
+        let screenshotSuffix = shortcutSuffix(for: .screenshot)
         let screenshotItem = NSMenuItem(
-            title: screenshotCoordinator.isActive ? "退出截屏 (F1)" : "截屏 (F1)",
+            title: screenshotCoordinator.isActive ? "退出截屏\(screenshotSuffix)" : "截屏\(screenshotSuffix)",
             action: #selector(handleMenuScreenshot),
             keyEquivalent: ""
         )
         screenshotItem.target = self
         menu.addItem(screenshotItem)
 
+        let recSuffix = shortcutSuffix(for: .screenRecording)
         switch recordingCoordinator.phase {
         case .recording(let elapsed):
             let stopItem = NSMenuItem(
-                title: "停止录屏 (\(RecordingTimeFormatter.clockString(elapsed))) (F4)",
+                title: "停止录屏 (\(RecordingTimeFormatter.clockString(elapsed)))\(recSuffix)",
                 action: #selector(handleMenuRecordingToggle),
                 keyEquivalent: ""
             )
@@ -133,7 +262,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(cancelRecItem)
         case .paused(let elapsed):
             let stopItem = NSMenuItem(
-                title: "停止录屏 (\(RecordingTimeFormatter.clockString(elapsed))) (F4)",
+                title: "停止录屏 (\(RecordingTimeFormatter.clockString(elapsed)))\(recSuffix)",
                 action: #selector(handleMenuRecordingToggle),
                 keyEquivalent: ""
             )
@@ -157,7 +286,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(cancelRecItem)
         case .selecting:
             let recItem = NSMenuItem(
-                title: "退出录屏选区 (F4)",
+                title: "退出录屏选区\(recSuffix)",
                 action: #selector(handleMenuRecordingToggle),
                 keyEquivalent: ""
             )
@@ -165,7 +294,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(recItem)
         default:
             let recItem = NSMenuItem(
-                title: "录屏 / GIF (F4)",
+                title: "录屏 / GIF\(recSuffix)",
                 action: #selector(handleMenuRecordingToggle),
                 keyEquivalent: ""
             )
@@ -173,16 +302,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(recItem)
         }
 
+        let camSuffix = shortcutSuffix(for: .cameraPreview)
         let openItem = NSMenuItem(
-            title: previewPanel != nil ? "关闭相机预览 (F2)" : "呼出相机预览 (F2)",
+            title: previewPanel != nil ? "关闭相机预览\(camSuffix)" : "呼出相机预览\(camSuffix)",
             action: #selector(handleMenuToggle),
             keyEquivalent: ""
         )
         openItem.target = self
         menu.addItem(openItem)
 
+        let pinSuffix = shortcutSuffix(for: .pinClipboard)
         let pinClipboardItem = NSMenuItem(
-            title: "从剪贴板贴图 (F3)",
+            title: "从剪贴板贴图\(pinSuffix)",
             action: #selector(handleMenuPinClipboard),
             keyEquivalent: ""
         )
@@ -251,9 +382,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(.separator())
 
+        let failedCount = hotKeyManager?.failedBindingIDs.count ?? 0
+        let settingsTitle = failedCount > 0 ? "设置…（有快捷键冲突）" : "设置…"
+        let settingsItem = NSMenuItem(title: settingsTitle, action: #selector(handleMenuSettings), keyEquivalent: ",")
+        settingsItem.target = self
+        menu.addItem(settingsItem)
+
+        let aboutItem = NSMenuItem(title: "关于 Lanblip (\(AppPreferences.shortVersionString))", action: #selector(handleMenuAbout), keyEquivalent: "")
+        aboutItem.target = self
+        menu.addItem(aboutItem)
+
+        menu.addItem(.separator())
+
         let quitItem = NSMenuItem(title: "退出 Lanblip", action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
+    }
+
+    @objc private func handleMenuSettings() {
+        let failedCount = hotKeyManager?.failedBindingIDs.count ?? 0
+        openSettings(tab: failedCount > 0 ? .shortcuts : nil)
+    }
+
+    @objc private func handleMenuAbout() {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Lanblip"
+        alert.informativeText = """
+        版本 \(AppPreferences.appVersionString)
+        原生轻量 macOS 截屏、贴图、相机快拍与录屏工具。
+
+        GIF 引擎：\(FfmpegLocator.inspect().isAvailable ? "已启用 ffmpeg 高画质调色板" : "纯 Swift 原生引擎")
+        """
+        alert.alertStyle = .informational
+        alert.icon = NSApp.applicationIconImage
+        alert.addButton(withTitle: "好")
+        alert.addButton(withTitle: "打开设置")
+        if alert.runModal() == .alertSecondButtonReturn {
+            openSettings(tab: .general)
+        }
     }
 
     @objc private func handleMenuScreenshot() {
@@ -395,7 +562,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func selectCamera(_ sender: NSMenuItem) {
-        cameraManager.preferredCamera = sender.representedObject as? CameraPreference
+        let pref = sender.representedObject as? CameraPreference
+        AppPreferences.shared.preferredCamera = pref
+        applyCameraPreference(pref)
+    }
+
+    private func applyCameraPreference(_ pref: CameraPreference?) {
+        cameraManager.preferredCamera = pref
         // Switch seamlessly if preview or recording PiP is already open
         if let panel = previewPanel {
             panel.updateHint(deviceName: "正在切换摄像头…")
@@ -547,6 +720,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             panel.playShutterFlash { [weak self] in
                 self?.isCapturing = false
                 self?.closePreview(restoreFocus: true)
+                if AppPreferences.shared.showHUDOnCopy {
+                    CopyFeedbackHUD.shared.show(message: "照片已复制到剪贴板")
+                }
             }
         case .failure(let error):
             isCapturing = false
