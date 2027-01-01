@@ -35,6 +35,7 @@ final class ScreenshotToolbarController {
     private static let selectionGap: CGFloat = 8
 
     private var lastSelectionRect: CGRect = .zero
+    private var lastSafeFrame: CGRect = .zero
 
     init() {
         setupMainBar()
@@ -77,7 +78,7 @@ final class ScreenshotToolbarController {
         rebuildSubBar()
         if let hostView, !mainBar.isHidden {
             subBar.isHidden = (tool == nil)
-            reposition(for: lastSelectionRect, in: hostView.bounds)
+            reposition(for: lastSelectionRect, in: hostView.bounds, safeFrame: lastSafeFrame)
         }
         if notify {
             onSelectTool?(tool)
@@ -90,7 +91,7 @@ final class ScreenshotToolbarController {
         if activeTool != nil {
             rebuildSubBar()
             if let hostView, !mainBar.isHidden {
-                reposition(for: lastSelectionRect, in: hostView.bounds)
+                reposition(for: lastSelectionRect, in: hostView.bounds, safeFrame: lastSafeFrame)
             }
         }
     }
@@ -100,8 +101,18 @@ final class ScreenshotToolbarController {
         redoButton.isEnabledState = canRedo
     }
 
-    func reposition(for selectionRect: CGRect, in containerBounds: CGRect) {
+    func reposition(for selectionRect: CGRect, in containerBounds: CGRect, safeFrame: CGRect? = nil) {
         lastSelectionRect = selectionRect
+        let safe: CGRect
+        if let safeFrame, !safeFrame.isEmpty {
+            safe = safeFrame
+            lastSafeFrame = safeFrame
+        } else if !lastSafeFrame.isEmpty {
+            safe = lastSafeFrame
+        } else {
+            safe = containerBounds.insetBy(dx: 8, dy: 8)
+        }
+
         mainBar.layoutSubtreeIfNeeded()
         let mainSize = NSSize(
             width: max(mainStack.fittingSize.width, 320).rounded(),
@@ -118,14 +129,13 @@ final class ScreenshotToolbarController {
         }
 
         let totalNeededHeight = mainSize.height + (activeTool != nil ? (Self.barGap + subSize.height) : 0)
-        let safeMargin: CGFloat = 8
 
-        // Right-align to selectionRect, clamped into display bounds
+        // Right-align to selectionRect, clamped into Dock- and MenuBar-safe display bounds
         var mainX = selectionRect.maxX - mainSize.width
-        mainX = min(max(mainX, containerBounds.minX + safeMargin), containerBounds.maxX - mainSize.width - safeMargin)
+        mainX = min(max(mainX, safe.minX), max(safe.minX, safe.maxX - mainSize.width))
 
-        let spaceBelow = selectionRect.minY - containerBounds.minY - Self.selectionGap - safeMargin
-        let spaceAbove = containerBounds.maxY - selectionRect.maxY - Self.selectionGap - safeMargin
+        let spaceBelow = selectionRect.minY - safe.minY - Self.selectionGap
+        let spaceAbove = safe.maxY - selectionRect.maxY - Self.selectionGap
 
         let mainY: CGFloat
         let subY: CGFloat
@@ -139,14 +149,14 @@ final class ScreenshotToolbarController {
             mainY = selectionRect.maxY + Self.selectionGap
             subY = mainY + mainSize.height + Self.barGap
         } else {
-            // Selection occupies almost full screen height — tuck inside bottom-right of selection
-            let innerBottom = max(selectionRect.minY + 12, containerBounds.minY + safeMargin)
+            // Selection occupies almost full screen height — tuck inside bottom-right, clear of Dock
+            let innerBottom = max(selectionRect.minY + 12, safe.minY)
             if activeTool != nil {
-                subY = innerBottom
+                subY = min(innerBottom, max(safe.minY, safe.maxY - totalNeededHeight))
                 mainY = subY + subSize.height + Self.barGap
             } else {
-                mainY = innerBottom
-                subY = innerBottom
+                mainY = min(innerBottom, max(safe.minY, safe.maxY - mainSize.height))
+                subY = mainY
             }
         }
 
@@ -154,10 +164,10 @@ final class ScreenshotToolbarController {
 
         if activeTool != nil {
             var subX = mainBar.frame.minX
-            if subX + subSize.width > containerBounds.maxX - safeMargin {
-                subX = containerBounds.maxX - subSize.width - safeMargin
+            if subX + subSize.width > safe.maxX {
+                subX = safe.maxX - subSize.width
             }
-            subX = max(subX, containerBounds.minX + safeMargin)
+            subX = max(subX, safe.minX)
             subBar.frame = NSRect(x: subX.rounded(), y: subY.rounded(), width: subSize.width, height: subSize.height)
             subBar.isHidden = mainBar.isHidden
         } else {
@@ -606,16 +616,17 @@ final class ScreenshotToolbarController {
             let buttonFrameInHost = button.convert(button.bounds, to: hostView)
             let parentBarFrame = button.isDescendant(of: subBar) ? subBar.frame : mainBar.frame
 
+            let safe = lastSafeFrame.isEmpty ? hostView.bounds.insetBy(dx: 6, dy: 6) : lastSafeFrame
             let x = min(
-                max(buttonFrameInHost.midX - width / 2, hostView.bounds.minX + 6),
-                hostView.bounds.maxX - width - 6
+                max(buttonFrameInHost.midX - width / 2, safe.minX),
+                max(safe.minX, safe.maxX - width)
             ).rounded()
 
             var y = (parentBarFrame.maxY + 6).rounded()
-            if y + height > hostView.bounds.maxY - 6 || (!subBar.isHidden && NSRect(x: x, y: y, width: width, height: height).intersects(subBar.frame)) {
+            if y + height > safe.maxY || (!subBar.isHidden && NSRect(x: x, y: y, width: width, height: height).intersects(subBar.frame)) {
                 y = (parentBarFrame.minY - height - 6).rounded()
             }
-            if y < hostView.bounds.minY + 6 {
+            if y < safe.minY {
                 y = (mainBar.frame.maxY + 6).rounded()
             }
 

@@ -9,7 +9,7 @@ final class ScreenshotCoordinator {
 
     private var overlayWindows: [ScreenshotOverlayWindow] = []
     private var previousApp: NSRunningApplication?
-    private var isLaunching = false
+    private(set) var isLaunching = false
 
     var isActive: Bool {
         isLaunching || !overlayWindows.isEmpty
@@ -37,20 +37,85 @@ final class ScreenshotCoordinator {
             do {
                 let showsCursor = AppPreferences.shared.includeCursorInScreenshot
                 let capturedDisplays = try await ScreenCaptureEngine.captureAllDisplays(showsCursor: showsCursor)
-                guard self.isLaunching else { return }
-                self.isLaunching = false
-                self.presentOverlays(for: capturedDisplays)
-            } catch let error as ScreenCaptureError {
-                self.isLaunching = false
-                self.presentPermissionOrErrorAlert(error)
-                self.restorePreviousApp()
-                self.onSessionEnded?()
+                self.finishCapture(with: .success(capturedDisplays))
             } catch {
-                self.isLaunching = false
-                self.presentGenericErrorAlert(error.localizedDescription)
-                self.restorePreviousApp()
-                self.onSessionEnded?()
+                self.finishCapture(with: .failure(error))
             }
+        }
+    }
+
+    /// Captures all displays while one of our own status-bar NSMenus (and any hovered submenu)
+    /// is still open on screen. ScreenCaptureKit runs off `@MainActor` so modal menu tracking
+    /// does not deadlock capture; once pixels are frozen, menu tracking is cancelled without
+    /// animation in `.commonModes` and the overlay is presented immediately.
+    func start(capturingOpenMenu menu: NSMenu) {
+        guard !isActive else { return }
+        isLaunching = true
+
+        let front = NSWorkspace.shared.frontmostApplication
+        if front?.bundleIdentifier != Bundle.main.bundleIdentifier {
+            previousApp = front
+        }
+
+        let showsCursor = AppPreferences.shared.includeCursorInScreenshot
+        let snapshot: DisplayCaptureSnapshot
+        do {
+            snapshot = try ScreenCaptureEngine.snapshotDisplayContext()
+        } catch {
+            menu.cancelTrackingWithoutAnimation()
+            Task { @MainActor [weak self] in
+                self?.finishCapture(with: .failure(error))
+            }
+            return
+        }
+
+        nonisolated(unsafe) let menuRef = menu
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let result: Result<[CapturedDisplay], Error>
+            do {
+                let displays = try await ScreenCaptureEngine.captureDisplays(
+                    using: snapshot,
+                    showsCursor: showsCursor
+                )
+                result = .success(displays)
+            } catch {
+                result = .failure(error)
+            }
+
+            // Dismiss modal menu tracking inside .commonModes so the main RunLoop exits
+            // NSEventTrackingRunLoopMode immediately after the open menu has been captured.
+            CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) {
+                MainActor.assumeIsolated {
+                    menuRef.cancelTrackingWithoutAnimation()
+                }
+            }
+            CFRunLoopWakeUp(CFRunLoopGetMain())
+
+            await MainActor.run { [weak self] in
+                self?.finishCapture(with: result)
+            }
+        }
+    }
+
+    private func finishCapture(with result: Result<[CapturedDisplay], Error>) {
+        guard isLaunching else { return }
+        isLaunching = false
+
+        switch result {
+        case .success(let capturedDisplays):
+            presentOverlays(for: capturedDisplays)
+        case .failure(let error):
+            if let captureError = error as? ScreenCaptureError {
+                if case .permissionDenied(let systemPromptShown) = captureError, systemPromptShown {
+                    // macOS already presented its native consent dialog; stay silent to avoid double alerts.
+                } else {
+                    presentPermissionOrErrorAlert(captureError)
+                }
+            } else {
+                presentGenericErrorAlert(error.localizedDescription)
+            }
+            restorePreviousApp()
+            onSessionEnded?()
         }
     }
 
@@ -106,18 +171,29 @@ final class ScreenshotCoordinator {
             }
         }
 
+        // Populate initial hover & pre-render backing stores BEFORE ordering windows front
+        // so the very first composited frame is pixel-exact with zero dark-flash or ripple.
+        let targetWindow = activeWindow ?? overlayWindows.first
+        if let targetWindow {
+            targetWindow.canvasView.updateInitialHover(mouseInScreen: mouseLocation)
+        }
+        for window in overlayWindows {
+            window.displayIfNeeded()
+        }
+
         NSApp.activate(ignoringOtherApps: true)
         for window in overlayWindows {
             window.orderFrontRegardless()
         }
 
-        let targetWindow = activeWindow ?? overlayWindows.first
         if let targetWindow {
             targetWindow.makeKeyAndOrderFront(nil)
             targetWindow.makeFirstResponder(targetWindow.canvasView)
-            targetWindow.canvasView.updateInitialHover(mouseInScreen: mouseLocation)
+            targetWindow.invalidateCursorRects(for: targetWindow.canvasView)
+            targetWindow.canvasView.refreshCursor()
+        } else {
+            NSCursor.crosshair.set()
         }
-        NSCursor.crosshair.set()
     }
 
     private func handleCopy(

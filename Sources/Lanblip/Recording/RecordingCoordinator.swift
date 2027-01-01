@@ -82,13 +82,16 @@ final class RecordingCoordinator {
 
         Task { @MainActor [weak self] in
             guard let self else { return }
-            let allowed = await ScreenCaptureEngine.probeLivePermission()
+            let probe = await ScreenCaptureEngine.probeLivePermission()
             self.isProbingPermission = false
-            guard allowed else {
-                self.presentRecordingError(.screenPermissionDenied)
-                return
+            switch probe {
+            case .granted:
+                self.presentSelectionOverlays(preselectedRegion: preselectedRegion)
+            case .denied(let systemPromptShown):
+                if !systemPromptShown {
+                    self.presentRecordingError(.screenPermissionDenied(systemPromptShown: false))
+                }
             }
-            self.presentSelectionOverlays(preselectedRegion: preselectedRegion)
         }
     }
 
@@ -118,9 +121,14 @@ final class RecordingCoordinator {
                 continue
             }
             let displayID = CGDirectDisplayID(idNumber.uint32Value)
+            let safeLocalFrame = ScreenSafeArea.localSafeRect(
+                screenFrame: screen.frame,
+                visibleFrame: screen.visibleFrame
+            )
             let descriptor = RecordingDisplayDescriptor(
                 displayID: displayID,
                 screenFrame: screen.frame,
+                safeLocalFrame: safeLocalFrame,
                 backingScaleFactor: screen.backingScaleFactor,
                 localWindows: windowsByDisplay[displayID] ?? []
             )
@@ -177,15 +185,8 @@ final class RecordingCoordinator {
             }
         }
 
-        NSApp.activate(ignoringOtherApps: true)
-        for window in selectionWindows {
-            window.orderFrontRegardless()
-        }
-
         let targetWindow = activeWindow ?? selectionWindows.first
         if let targetWindow {
-            targetWindow.makeKeyAndOrderFront(nil)
-            targetWindow.makeFirstResponder(targetWindow.canvasView)
             if let preselectedRegion, preselectedRegion.displayID == targetWindow.descriptor.displayID {
                 activeRegion = preselectedRegion
                 targetWindow.canvasView.preselect(localRect: preselectedRegion.localRect)
@@ -197,7 +198,23 @@ final class RecordingCoordinator {
             }
         }
 
-        NSCursor.crosshair.set()
+        for window in selectionWindows {
+            window.displayIfNeeded()
+        }
+
+        NSApp.activate(ignoringOtherApps: true)
+        for window in selectionWindows {
+            window.orderFrontRegardless()
+        }
+
+        if let targetWindow {
+            targetWindow.makeKeyAndOrderFront(nil)
+            targetWindow.makeFirstResponder(targetWindow.canvasView)
+            targetWindow.invalidateCursorRects(for: targetWindow.canvasView)
+            targetWindow.canvasView.refreshCursor()
+        } else {
+            NSCursor.crosshair.set()
+        }
     }
 
     func togglePause() {
@@ -224,6 +241,7 @@ final class RecordingCoordinator {
     func stopRecording() {
         guard phase.isActivelyCapturing else { return }
         let finalElapsed = currentElapsedSeconds()
+        RecordingSoundEffects.shared.playStop()
         phase = .finalizing
         stopElapsedTimer()
         tearDownRecordingHUD()
@@ -277,13 +295,22 @@ final class RecordingCoordinator {
         self.options.save()
         self.activeRegion = region
 
+        RecordingSoundEffects.shared.playStart()
         tearDownSelectionWindows()
 
-        // Create HUD border + control bar BEFORE starting SCStream so we can exclude their windowNumbers
-        let border = RecordingBorderWindow(regionInScreen: region.screenRect)
+        // Create HUD border (skipped for full-screen recordings to keep the screen clean)
+        // + control bar BEFORE starting SCStream so we can exclude their windowNumbers
+        let isFullScreen = abs(region.localRect.width - region.screenFrame.width) <= 2
+            && abs(region.localRect.height - region.screenFrame.height) <= 2
+        let border: RecordingBorderWindow? = isFullScreen ? nil : RecordingBorderWindow(regionInScreen: region.screenRect)
+        let visibleFrame = ScreenSafeArea.visibleFrame(
+            forDisplayID: region.displayID,
+            fallbackScreenFrame: region.screenFrame
+        )
         let bar = RecordingControlBarPanel(
             regionInScreen: region.screenRect,
             displayFrame: region.screenFrame,
+            visibleFrame: visibleFrame,
             pipEnabled: options.enableCameraPiP
         )
         bar.onTogglePause = { [weak self] in self?.togglePause() }
@@ -300,7 +327,7 @@ final class RecordingCoordinator {
 
         self.borderWindow = border
         self.controlBar = bar
-        border.orderFrontRegardless()
+        border?.orderFrontRegardless()
         bar.orderFrontRegardless()
 
         if options.enableCameraPiP {
@@ -314,7 +341,7 @@ final class RecordingCoordinator {
         }
 
         var excludedIDs = Set<CGWindowID>()
-        if border.windowNumber > 0 {
+        if let border, border.windowNumber > 0 {
             excludedIDs.insert(CGWindowID(border.windowNumber))
         }
         if bar.windowNumber > 0 {
@@ -537,6 +564,10 @@ final class RecordingCoordinator {
     }
 
     private func presentRecordingError(_ error: RecordingError) {
+        if case .screenPermissionDenied(let systemPromptShown) = error, systemPromptShown {
+            // macOS already presented its native consent dialog; stay silent to avoid double alerts.
+            return
+        }
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = "Lanblip 录屏"

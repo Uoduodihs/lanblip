@@ -1294,7 +1294,7 @@ private final class VideoCropOverlayView: NSView {
         if let trackingAreaRef { removeTrackingArea(trackingAreaRef) }
         let area = NSTrackingArea(
             rect: bounds,
-            options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            options: [.mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeAlways, .inVisibleRect],
             owner: self,
             userInfo: nil
         )
@@ -1302,13 +1302,23 @@ private final class VideoCropOverlayView: NSView {
         trackingAreaRef = area
     }
 
+    override func cursorUpdate(with event: NSEvent) {
+        let local = convert(event.locationInWindow, from: nil)
+        updateCropCursor(at: local)
+    }
+
     override func mouseMoved(with event: NSEvent) {
         let local = convert(event.locationInWindow, from: nil)
+        updateCropCursor(at: local)
+    }
+
+    private func updateCropCursor(at local: CGPoint) {
         if let h = hitTestHandle(at: local) {
             switch h {
-            case .left, .right: NSCursor.resizeLeftRight.set()
-            case .top, .bottom: NSCursor.resizeUpDown.set()
-            default: NSCursor.crosshair.set()
+            case .left, .right: ResizeCursor.horizontal.set()
+            case .top, .bottom: ResizeCursor.vertical.set()
+            case .topLeft, .bottomRight: ResizeCursor.diagonalNWSE.set()
+            case .topRight, .bottomLeft: ResizeCursor.diagonalNESW.set()
             }
         } else if pixelRectInBounds(for: cropRect).contains(local) {
             NSCursor.openHand.set()
@@ -1345,13 +1355,46 @@ private final class VideoCropOverlayView: NSView {
 
     private func hitTestHandle(at pt: CGPoint) -> Handle? {
         let rect = pixelRectInBounds(for: cropRect)
-        for h in Handle.allCases {
-            let hp = handlePoint(h, in: rect)
-            if hypot(pt.x - hp.x, pt.y - hp.y) <= 11 {
-                return h
+        let cornerRadius = min(11.0, max(min(rect.width, rect.height) * 0.35, 5.0))
+        let corners: [Handle] = [.topLeft, .topRight, .bottomRight, .bottomLeft]
+        var bestCorner: (handle: Handle, dist: CGFloat)?
+        for corner in corners {
+            let hp = handlePoint(corner, in: rect)
+            let dist = hypot(pt.x - hp.x, pt.y - hp.y)
+            if dist <= cornerRadius, bestCorner == nil || dist < bestCorner!.dist {
+                bestCorner = (corner, dist)
             }
         }
-        return nil
+        if let bestCorner {
+            return bestCorner.handle
+        }
+
+        let edgeTolerance: CGFloat = 6.0
+        let inHorizontalSpan = pt.x >= rect.minX - edgeTolerance && pt.x <= rect.maxX + edgeTolerance
+        let inVerticalSpan = pt.y >= rect.minY - edgeTolerance && pt.y <= rect.maxY + edgeTolerance
+
+        var bestEdge: (handle: Handle, dist: CGFloat)?
+        if inHorizontalSpan {
+            let dTop = abs(pt.y - rect.maxY)
+            if dTop <= edgeTolerance, bestEdge == nil || dTop < bestEdge!.dist {
+                bestEdge = (.top, dTop)
+            }
+            let dBottom = abs(pt.y - rect.minY)
+            if dBottom <= edgeTolerance, bestEdge == nil || dBottom < bestEdge!.dist {
+                bestEdge = (.bottom, dBottom)
+            }
+        }
+        if inVerticalSpan {
+            let dLeft = abs(pt.x - rect.minX)
+            if dLeft <= edgeTolerance, bestEdge == nil || dLeft < bestEdge!.dist {
+                bestEdge = (.left, dLeft)
+            }
+            let dRight = abs(pt.x - rect.maxX)
+            if dRight <= edgeTolerance, bestEdge == nil || dRight < bestEdge!.dist {
+                bestEdge = (.right, dRight)
+            }
+        }
+        return bestEdge?.handle
     }
 
     override func draw(_ dirtyRect: NSRect) {

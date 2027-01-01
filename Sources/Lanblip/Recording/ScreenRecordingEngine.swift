@@ -70,12 +70,14 @@ final class ScreenRecordingEngine: NSObject, @unchecked Sendable {
         }
 
         let shareableContent: SCShareableContent
+        let startTime = CFAbsoluteTimeGetCurrent()
         do {
             shareableContent = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
         } catch {
             if ScreenCaptureEngine.isPermissionError(error) {
-                _ = ScreenCaptureEngine.requestPermission()
-                throw RecordingError.screenPermissionDenied
+                let elapsed = CFAbsoluteTimeGetCurrent() - startTime
+                let systemShown = await ScreenCaptureEngine.detectSystemPermissionPrompt(callElapsed: elapsed)
+                throw RecordingError.screenPermissionDenied(systemPromptShown: systemShown)
             }
             throw RecordingError.streamFailed(error.localizedDescription)
         }

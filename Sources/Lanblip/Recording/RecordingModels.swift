@@ -380,7 +380,7 @@ struct ExportedArtifact: Sendable {
 }
 
 enum RecordingError: Error, LocalizedError {
-    case screenPermissionDenied
+    case screenPermissionDenied(systemPromptShown: Bool)
     case microphonePermissionDenied
     case displayNotFound
     case writerSetupFailed(String)

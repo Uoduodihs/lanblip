@@ -96,18 +96,43 @@ final class CameraPiPPanel: NSPanel {
 
     private static func defaultOrigin(for size: NSSize, in regionInScreen: CGRect?) -> NSPoint {
         let margin: CGFloat = 18
-        if let region = regionInScreen, region.width >= size.width + margin * 2, region.height >= size.height + margin * 2 {
-            return NSPoint(
-                x: (region.maxX - size.width - margin).rounded(),
-                y: (region.minY + margin).rounded()
-            )
+        if let region = regionInScreen {
+            let screen = NSScreen.screens.first(where: { $0.frame.intersects(region) }) ?? NSScreen.main
+            let anchor: CGRect
+            if let screen {
+                let safe = ScreenSafeArea.globalSafeRect(
+                    screenFrame: screen.frame,
+                    visibleFrame: screen.visibleFrame,
+                    edgeMargin: 12,
+                    autoHideBottomBuffer: 56
+                )
+                let clipped = region.intersection(safe)
+                anchor = (!clipped.isNull && clipped.width >= size.width + margin * 2 && clipped.height >= size.height + margin * 2)
+                    ? clipped
+                    : region
+            } else {
+                anchor = region
+            }
+            if anchor.width >= size.width + margin * 2, anchor.height >= size.height + margin * 2 {
+                return NSPoint(
+                    x: (anchor.maxX - size.width - margin).rounded(),
+                    y: (anchor.minY + margin).rounded()
+                )
+            }
         }
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
-        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+        let safe = screen.map {
+            ScreenSafeArea.globalSafeRect(
+                screenFrame: $0.frame,
+                visibleFrame: $0.visibleFrame,
+                edgeMargin: 16,
+                autoHideBottomBuffer: 56
+            )
+        } ?? NSRect(x: 16, y: 56, width: 1248, height: 728)
         return NSPoint(
-            x: (visible.maxX - size.width - 24).rounded(),
-            y: (visible.minY + 24).rounded()
+            x: (safe.maxX - size.width - 8).rounded(),
+            y: (safe.minY + 8).rounded()
         )
     }
 

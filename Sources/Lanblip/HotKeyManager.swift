@@ -14,9 +14,13 @@ final class HotKeyManager {
     private nonisolated(unsafe) var eventHandlerRef: EventHandlerRef?
     private var handlers: [UInt32: @MainActor () -> Void] = [:]
     private var currentBindings: [Binding] = []
-    private var isSuspended = false
+    private var suspensionReasons: Set<String> = []
 
     private(set) var failedBindingIDs: Set<UInt32> = []
+
+    private var isSuspended: Bool {
+        !suspensionReasons.isEmpty
+    }
 
     private static let signature: OSType = 0x4C424C50 // 'LBLP'
 
@@ -43,11 +47,18 @@ final class HotKeyManager {
         return failedBindingIDs
     }
 
-    /// Temporarily suspends global hotkeys (e.g. while recording a new shortcut in Settings).
-    func setSuspended(_ suspended: Bool) {
-        guard isSuspended != suspended else { return }
-        isSuspended = suspended
+    /// Temporarily suspends global hotkeys (e.g. while recording a new shortcut in Settings
+    /// or while the status bar menu is open and handling shortcuts via a local monitor).
+    func setSuspended(_ suspended: Bool, reason: String = "default") {
+        let wasSuspended = isSuspended
         if suspended {
+            suspensionReasons.insert(reason)
+        } else {
+            suspensionReasons.remove(reason)
+        }
+        guard isSuspended != wasSuspended else { return }
+
+        if isSuspended {
             unregisterAll()
         } else {
             failedBindingIDs.removeAll()
@@ -84,8 +95,15 @@ final class HotKeyManager {
 
             let id = hotKeyID.id
             let manager = Unmanaged<HotKeyManager>.fromOpaque(userData).takeUnretainedValue()
-            Task { @MainActor in
-                manager.handlers[id]?()
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    let handler = manager.handlers[id]
+                    handler?()
+                }
+            } else {
+                Task { @MainActor in
+                    manager.handlers[id]?()
+                }
             }
             return noErr
         }

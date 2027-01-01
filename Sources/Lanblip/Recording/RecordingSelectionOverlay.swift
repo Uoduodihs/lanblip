@@ -4,6 +4,8 @@ import CoreGraphics
 struct RecordingDisplayDescriptor: Sendable {
     let displayID: CGDirectDisplayID
     let screenFrame: CGRect
+    /// Dock- and MenuBar-safe area in display-local AppKit coordinates (0,0 = bottom-left).
+    let safeLocalFrame: CGRect
     let backingScaleFactor: CGFloat
     let localWindows: [CGRect]
 
@@ -35,6 +37,7 @@ final class RecordingSelectionWindow: NSPanel {
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false
+        animationBehavior = .none
         isFloatingPanel = true
         level = .screenSaver
         hidesOnDeactivate = false
@@ -127,12 +130,52 @@ final class RecordingSelectionCanvasView: NSView {
         if let trackingAreaRef { removeTrackingArea(trackingAreaRef) }
         let area = NSTrackingArea(
             rect: bounds,
-            options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            options: [.mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeAlways, .inVisibleRect],
             owner: self,
             userInfo: nil
         )
         addTrackingArea(area)
         trackingAreaRef = area
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        refreshCursor()
+    }
+
+    func refreshCursor() {
+        switch dragOperation {
+        case .movingSelection:
+            NSCursor.closedHand.set()
+            return
+        case .resizingSelection(let handle, _, _):
+            cursor(for: handle).set()
+            return
+        case .none:
+            break
+        }
+        let mouseScreen = NSEvent.mouseLocation
+        let local = CGPoint(
+            x: mouseScreen.x - descriptor.screenFrame.origin.x,
+            y: mouseScreen.y - descriptor.screenFrame.origin.y
+        )
+        updateCursor(for: local)
+    }
+
+    private func updateCursor(for local: CGPoint) {
+        switch state {
+        case .hovering, .selecting:
+            NSCursor.crosshair.set()
+        case .selected:
+            if !toolbarBar.isHidden && toolbarBar.frame.contains(local) {
+                NSCursor.arrow.set()
+            } else if let handle = hitTestHandle(at: local) {
+                cursor(for: handle).set()
+            } else if selectionRect.contains(local) {
+                NSCursor.openHand.set()
+            } else {
+                NSCursor.crosshair.set()
+            }
+        }
     }
 
     func updateOptions(_ next: RecordingOptions) {
@@ -407,20 +450,20 @@ final class RecordingSelectionCanvasView: NSView {
         toolbarBar.layoutSubtreeIfNeeded()
         let barSize = NSSize(width: max(toolbarStack.fittingSize.width, 320).rounded(), height: 40)
         let gap: CGFloat = 10
-        let safeMargin: CGFloat = 10
+        let safe = descriptor.safeLocalFrame
 
         var x = selectionRect.midX - barSize.width / 2
-        x = min(max(x, bounds.minX + safeMargin), bounds.maxX - barSize.width - safeMargin)
+        x = min(max(x, safe.minX), max(safe.minX, safe.maxX - barSize.width))
 
         let yBelow = selectionRect.minY - gap - barSize.height
         let yAbove = selectionRect.maxY + gap
         let y: CGFloat
-        if yBelow >= bounds.minY + safeMargin {
+        if yBelow >= safe.minY {
             y = yBelow
-        } else if yAbove + barSize.height <= bounds.maxY - safeMargin {
+        } else if yAbove + barSize.height <= safe.maxY {
             y = yAbove
         } else {
-            y = max(selectionRect.minY + 14, bounds.minY + safeMargin)
+            y = min(max(selectionRect.minY + 14, safe.minY), max(safe.minY, safe.maxY - barSize.height))
         }
 
         toolbarBar.frame = NSRect(x: x.rounded(), y: y.rounded(), width: barSize.width, height: barSize.height)
@@ -435,10 +478,11 @@ final class RecordingSelectionCanvasView: NSView {
             let padY: CGFloat = 3
             let w = (tooltipLabel.frame.width + padX * 2).rounded()
             let h = (tooltipLabel.frame.height + padY * 2).rounded()
+            let safe = descriptor.safeLocalFrame
             let btnRect = button.convert(button.bounds, to: self)
-            let x = min(max(btnRect.midX - w / 2, 8), bounds.maxX - w - 8).rounded()
+            let x = min(max(btnRect.midX - w / 2, safe.minX), max(safe.minX, safe.maxX - w)).rounded()
             var y = (toolbarBar.frame.maxY + 6).rounded()
-            if y + h > bounds.maxY - 8 {
+            if y + h > safe.maxY {
                 y = (toolbarBar.frame.minY - h - 6).rounded()
             }
             tooltipContainer.frame = NSRect(x: x, y: y, width: w, height: h)
@@ -593,15 +637,7 @@ final class RecordingSelectionCanvasView: NSView {
             NSCursor.crosshair.set()
             needsDisplay = true
         case .selected:
-            if !toolbarBar.isHidden && toolbarBar.frame.contains(local) {
-                NSCursor.arrow.set()
-            } else if let handle = hitTestHandle(at: local) {
-                cursor(for: handle).set()
-            } else if selectionRect.contains(local) {
-                NSCursor.openHand.set()
-            } else {
-                NSCursor.crosshair.set()
-            }
+            updateCursor(for: local)
         case .selecting:
             break
         }
@@ -629,6 +665,7 @@ final class RecordingSelectionCanvasView: NSView {
         case .selected:
             if let handle = hitTestHandle(at: local) {
                 dragOperation = .resizingSelection(handle: handle, startPoint: local, originalRect: selectionRect)
+                cursor(for: handle).set()
             } else if selectionRect.contains(local) {
                 dragOperation = .movingSelection(startPoint: local, originalRect: selectionRect)
                 NSCursor.closedHand.set()
@@ -786,20 +823,54 @@ final class RecordingSelectionCanvasView: NSView {
     }
 
     private func hitTestHandle(at point: CGPoint) -> ResizeHandle? {
-        for handle in ResizeHandle.allCases {
-            let hp = handlePoint(handle, for: selectionRect)
-            if hypot(point.x - hp.x, point.y - hp.y) <= Self.handleHitRadius {
-                return handle
+        let cornerRadius = min(Self.handleHitRadius, max(min(selectionRect.width, selectionRect.height) * 0.35, 5.0))
+        let corners: [ResizeHandle] = [.topLeft, .topRight, .bottomRight, .bottomLeft]
+        var bestCorner: (handle: ResizeHandle, dist: CGFloat)?
+        for corner in corners {
+            let hp = handlePoint(corner, for: selectionRect)
+            let dist = hypot(point.x - hp.x, point.y - hp.y)
+            if dist <= cornerRadius, bestCorner == nil || dist < bestCorner!.dist {
+                bestCorner = (corner, dist)
             }
         }
-        return nil
+        if let bestCorner {
+            return bestCorner.handle
+        }
+
+        let edgeTolerance: CGFloat = 6.0
+        let inHorizontalSpan = point.x >= selectionRect.minX - edgeTolerance && point.x <= selectionRect.maxX + edgeTolerance
+        let inVerticalSpan = point.y >= selectionRect.minY - edgeTolerance && point.y <= selectionRect.maxY + edgeTolerance
+
+        var bestEdge: (handle: ResizeHandle, dist: CGFloat)?
+        if inHorizontalSpan {
+            let dTop = abs(point.y - selectionRect.maxY)
+            if dTop <= edgeTolerance, bestEdge == nil || dTop < bestEdge!.dist {
+                bestEdge = (.top, dTop)
+            }
+            let dBottom = abs(point.y - selectionRect.minY)
+            if dBottom <= edgeTolerance, bestEdge == nil || dBottom < bestEdge!.dist {
+                bestEdge = (.bottom, dBottom)
+            }
+        }
+        if inVerticalSpan {
+            let dLeft = abs(point.x - selectionRect.minX)
+            if dLeft <= edgeTolerance, bestEdge == nil || dLeft < bestEdge!.dist {
+                bestEdge = (.left, dLeft)
+            }
+            let dRight = abs(point.x - selectionRect.maxX)
+            if dRight <= edgeTolerance, bestEdge == nil || dRight < bestEdge!.dist {
+                bestEdge = (.right, dRight)
+            }
+        }
+        return bestEdge?.handle
     }
 
     private func cursor(for handle: ResizeHandle) -> NSCursor {
         switch handle {
-        case .left, .right: return .resizeLeftRight
-        case .top, .bottom: return .resizeUpDown
-        default: return .crosshair
+        case .left, .right: return ResizeCursor.horizontal
+        case .top, .bottom: return ResizeCursor.vertical
+        case .topLeft, .bottomRight: return ResizeCursor.diagonalNWSE
+        case .topRight, .bottomLeft: return ResizeCursor.diagonalNESW
         }
     }
 

@@ -19,7 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.hotKeyManager?.failedBindingIDs ?? []
         }
         controller.onSuspendHotKeys = { [weak self] suspended in
-            self?.hotKeyManager?.setSuspended(suspended)
+            self?.hotKeyManager?.setSuspended(suspended, reason: "settings")
         }
         controller.onHotKeysChanged = { [weak self] in
             self?.reloadHotKeys()
@@ -41,6 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var previewGeneration: UInt64 = 0
     private var activeDeviceName: String = ""
     private var distributedReopenObserver: NSObjectProtocol?
+    private var menuKeyMonitor: Any?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if terminateIfAlreadyRunning() {
@@ -82,6 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        removeMenuKeyMonitor()
         if let observer = distributedReopenObserver {
             DistributedNotificationCenter.default().removeObserver(observer)
             distributedReopenObserver = nil
@@ -220,6 +222,83 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func shortcutSuffix(for action: HotKeyAction) -> String {
         guard let combo = AppPreferences.shared.hotKey(for: action) else { return "" }
         return " (\(combo.displayString))"
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        guard menu === statusItem?.menu else { return }
+        hotKeyManager?.setSuspended(true, reason: "statusMenu")
+        removeMenuKeyMonitor()
+        menuKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak menu] event in
+            guard let self, let menu else { return event }
+            return self.handleKeyEventWhileMenuOpen(event, menu: menu)
+        }
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        guard menu === statusItem?.menu else { return }
+        removeMenuKeyMonitor()
+        hotKeyManager?.setSuspended(false, reason: "statusMenu")
+    }
+
+    private func removeMenuKeyMonitor() {
+        if let monitor = menuKeyMonitor {
+            NSEvent.removeMonitor(monitor)
+            menuKeyMonitor = nil
+        }
+    }
+
+    private func handleKeyEventWhileMenuOpen(_ event: NSEvent, menu: NSMenu) -> NSEvent? {
+        guard !event.isARepeat, let combo = HotKeyCombo.from(event: event) else {
+            return event
+        }
+        let prefs = AppPreferences.shared
+        guard let matchedAction = HotKeyAction.allCases.first(where: { prefs.hotKey(for: $0) == combo }) else {
+            return event
+        }
+
+        switch matchedAction {
+        case .screenshot:
+            if screenshotCoordinator.isLaunching {
+                return nil
+            }
+            if screenshotCoordinator.isActive {
+                menu.cancelTrackingWithoutAnimation()
+                Task { @MainActor [weak self] in
+                    self?.screenshotCoordinator.cancel()
+                }
+            } else {
+                // Capture screen FIRST while the status bar menu and any hovered submenu remain visible.
+                if recordingCoordinator.phase == .selecting {
+                    recordingCoordinator.cancel()
+                }
+                if previewPanel != nil {
+                    closePreview(restoreFocus: false)
+                }
+                screenshotCoordinator.start(capturingOpenMenu: menu)
+            }
+            return nil
+
+        case .cameraPreview:
+            menu.cancelTrackingWithoutAnimation()
+            Task { @MainActor [weak self] in
+                self?.toggleCameraPreview()
+            }
+            return nil
+
+        case .pinClipboard:
+            menu.cancelTrackingWithoutAnimation()
+            Task { @MainActor [weak self] in
+                self?.pinImageFromPasteboard()
+            }
+            return nil
+
+        case .screenRecording:
+            menu.cancelTrackingWithoutAnimation()
+            Task { @MainActor [weak self] in
+                self?.toggleScreenRecording()
+            }
+            return nil
+        }
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {

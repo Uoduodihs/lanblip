@@ -22,6 +22,7 @@ final class RecordingBorderWindow: NSPanel {
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false
+        animationBehavior = .none
         isFloatingPanel = true
         level = .statusBar
         hidesOnDeactivate = false
@@ -93,7 +94,7 @@ final class RecordingControlBarPanel: NSPanel {
     private var isPaused = false
     private var pulseHigh = true
 
-    init(regionInScreen: CGRect, displayFrame: CGRect, pipEnabled: Bool) {
+    init(regionInScreen: CGRect, displayFrame: CGRect, visibleFrame: CGRect, pipEnabled: Bool) {
         var pauseAction: (() -> Void)?
         var pipAction: (() -> Void)?
         var stopAction: (() -> Void)?
@@ -142,7 +143,12 @@ final class RecordingControlBarPanel: NSPanel {
         }
 
         let barSize = NSSize(width: 222, height: 38)
-        let origin = Self.bestOrigin(for: barSize, regionInScreen: regionInScreen, displayFrame: displayFrame)
+        let origin = Self.bestOrigin(
+            for: barSize,
+            regionInScreen: regionInScreen,
+            displayFrame: displayFrame,
+            visibleFrame: visibleFrame
+        )
 
         super.init(
             contentRect: NSRect(origin: origin, size: barSize),
@@ -208,23 +214,35 @@ final class RecordingControlBarPanel: NSPanel {
         }
     }
 
-    private static func bestOrigin(for size: NSSize, regionInScreen: CGRect, displayFrame: CGRect) -> NSPoint {
+    private static func bestOrigin(
+        for size: NSSize,
+        regionInScreen: CGRect,
+        displayFrame: CGRect,
+        visibleFrame: CGRect
+    ) -> NSPoint {
         let gap: CGFloat = 12
-        let margin: CGFloat = 10
+        let safe = ScreenSafeArea.globalSafeRect(
+            screenFrame: displayFrame,
+            visibleFrame: visibleFrame,
+            edgeMargin: 12,
+            autoHideBottomBuffer: 56
+        )
+
         let x = min(
-            max(regionInScreen.midX - size.width / 2, displayFrame.minX + margin),
-            displayFrame.maxX - size.width - margin
+            max(regionInScreen.midX - size.width / 2, safe.minX),
+            max(safe.minX, safe.maxX - size.width)
         )
 
         let yBelow = regionInScreen.minY - gap - size.height
         let yAbove = regionInScreen.maxY + gap
         let y: CGFloat
-        if yBelow >= displayFrame.minY + margin {
+        if yBelow >= safe.minY {
             y = yBelow
-        } else if yAbove + size.height <= displayFrame.maxY - margin {
+        } else if yAbove + size.height <= safe.maxY {
             y = yAbove
         } else {
-            y = displayFrame.minY + 24
+            // Full-screen or full-height recording: float centered cleanly above the Dock
+            y = safe.minY + 4
         }
 
         return NSPoint(x: x.rounded(), y: y.rounded())

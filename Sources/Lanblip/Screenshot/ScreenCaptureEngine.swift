@@ -4,7 +4,7 @@ import Foundation
 import ScreenCaptureKit
 
 enum ScreenCaptureError: Error, LocalizedError {
-    case permissionDenied
+    case permissionDenied(systemPromptShown: Bool)
     case noDisplaysAvailable
     case captureFailed(String)
 
@@ -18,6 +18,11 @@ enum ScreenCaptureError: Error, LocalizedError {
             return "截屏失败：\(detail)"
         }
     }
+}
+
+enum LivePermissionProbeResult: Sendable {
+    case granted
+    case denied(systemPromptShown: Bool)
 }
 
 struct DetectedWindow: Sendable {
@@ -108,6 +113,8 @@ final class ImagePixelSampler: @unchecked Sendable {
 struct CapturedDisplay: @unchecked Sendable {
     let displayID: CGDirectDisplayID
     let screenFrame: CGRect
+    /// Dock- and MenuBar-safe area in display-local AppKit coordinates (0,0 = bottom-left).
+    let safeLocalFrame: CGRect
     let backingScaleFactor: CGFloat
     let cgImage: CGImage
     let pixelSampler: ImagePixelSampler
@@ -142,10 +149,85 @@ struct CapturedDisplay: @unchecked Sendable {
     }
 }
 
-private struct ScreenDescriptor: Sendable {
+struct ScreenDescriptor: Sendable {
     let displayID: CGDirectDisplayID
     let frame: CGRect
+    let visibleFrame: CGRect
     let backingScaleFactor: CGFloat
+}
+
+struct DisplayCaptureSnapshot: Sendable {
+    let descriptors: [ScreenDescriptor]
+    let detectedWindows: [DetectedWindow]
+}
+
+enum ScreenSafeArea {
+    /// Returns the Dock- and MenuBar-safe rectangle in global AppKit screen coordinates
+    /// for placing floating toolbars, recording controls, and tooltips on a display.
+    static func globalSafeRect(
+        screenFrame: CGRect,
+        visibleFrame: CGRect,
+        edgeMargin: CGFloat = 10,
+        autoHideBottomBuffer: CGFloat = 52
+    ) -> CGRect {
+        let clippedVisible = visibleFrame.intersection(screenFrame)
+        let base = clippedVisible.isNull ? screenFrame : clippedVisible
+
+        let minX = base.minX + edgeMargin
+        let maxX = base.maxX - edgeMargin
+        let maxY = base.maxY - edgeMargin
+
+        let hasPermanentSideDock = (base.minX - screenFrame.minX >= 12) || (screenFrame.maxX - base.maxX >= 12)
+        let bottomInsetFromScreen = base.minY - screenFrame.minY
+        let minY: CGFloat
+        if bottomInsetFromScreen < 8 && !hasPermanentSideDock {
+            minY = screenFrame.minY + autoHideBottomBuffer
+        } else {
+            minY = base.minY + edgeMargin
+        }
+
+        return CGRect(
+            x: minX,
+            y: minY,
+            width: max(maxX - minX, 1),
+            height: max(maxY - minY, 1)
+        )
+    }
+
+    /// Converts `globalSafeRect` into display-local coordinates (0,0 = bottom-left of `screenFrame`).
+    static func localSafeRect(
+        screenFrame: CGRect,
+        visibleFrame: CGRect,
+        edgeMargin: CGFloat = 10,
+        autoHideBottomBuffer: CGFloat = 52
+    ) -> CGRect {
+        let global = globalSafeRect(
+            screenFrame: screenFrame,
+            visibleFrame: visibleFrame,
+            edgeMargin: edgeMargin,
+            autoHideBottomBuffer: autoHideBottomBuffer
+        )
+        return CGRect(
+            x: global.origin.x - screenFrame.origin.x,
+            y: global.origin.y - screenFrame.origin.y,
+            width: global.width,
+            height: global.height
+        )
+    }
+
+    @MainActor
+    static func visibleFrame(forDisplayID displayID: CGDirectDisplayID, fallbackScreenFrame: CGRect) -> CGRect {
+        if let screen = NSScreen.screens.first(where: { screen in
+            guard let idNum = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
+                return false
+            }
+            return CGDirectDisplayID(idNum.uint32Value) == displayID
+        }) {
+            return screen.visibleFrame
+        }
+        return NSScreen.screens.first(where: { $0.frame.intersects(fallbackScreenFrame) })?.visibleFrame
+            ?? fallbackScreenFrame
+    }
 }
 
 enum ScreenCaptureEngine {
@@ -172,17 +254,61 @@ enum ScreenCaptureEngine {
         return !hasPermission()
     }
 
+    /// Detects whether macOS presented its own native TCC consent sheet during or right after
+    /// a failed ScreenCaptureKit call, so Lanblip avoids stacking a duplicate NSAlert on top.
+    static func detectSystemPermissionPrompt(callElapsed: TimeInterval) async -> Bool {
+        if callElapsed >= 0.35 {
+            return true
+        }
+        // SCShareableContent may reject asynchronously while CoreServicesUIAgent /
+        // UserNotificationCenter is presenting the system consent dialog.
+        try? await Task.sleep(nanoseconds: 180_000_000)
+        return hasVisibleSystemPermissionDialog()
+    }
+
+    private static func hasVisibleSystemPermissionDialog() -> Bool {
+        guard let infoList = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements],
+            kCGNullWindowID
+        ) as? [[String: Any]] else {
+            return false
+        }
+
+        let consentAgents: Set<String> = [
+            "CoreServicesUIAgent",
+            "UserNotificationCenter",
+            "universalAccessAuthWarn",
+        ]
+
+        for info in infoList {
+            guard
+                let owner = info[kCGWindowOwnerName as String] as? String,
+                consentAgents.contains(owner),
+                let alpha = info[kCGWindowAlpha as String] as? Double,
+                alpha > 0.5,
+                let boundsDict = info[kCGWindowBounds as String] as? [String: Any],
+                let rect = CGRect(dictionaryRepresentation: boundsDict as CFDictionary),
+                rect.width >= 200,
+                rect.height >= 100
+            else {
+                continue
+            }
+            return true
+        }
+        return false
+    }
+
     /// Probes ScreenCaptureKit directly rather than relying solely on CGPreflightScreenCaptureAccess(),
     /// which can stay cached as false in-process right after toggling permission.
-    static func probeLivePermission() async -> Bool {
+    static func probeLivePermission() async -> LivePermissionProbeResult {
+        let start = CFAbsoluteTimeGetCurrent()
         do {
             _ = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-            return true
+            return .granted
         } catch {
-            if !hasPermission() {
-                _ = requestPermission()
-            }
-            return false
+            let elapsed = CFAbsoluteTimeGetCurrent() - start
+            let systemShown = await detectSystemPermissionPrompt(callElapsed: elapsed)
+            return .denied(systemPromptShown: systemShown)
         }
     }
 
@@ -224,9 +350,11 @@ enum ScreenCaptureEngine {
         return result
     }
 
-    /// Capture all active displays simultaneously using ScreenCaptureKit along with on-screen window geometry.
+    /// Synchronously snapshot active display geometry and visible window bounds on the main thread.
+    /// Safe to invoke inside modal RunLoop modes (such as NSMenu tracking) before performing
+    /// off-MainActor ScreenCaptureKit capture.
     @MainActor
-    static func captureAllDisplays(showsCursor: Bool = false) async throws -> [CapturedDisplay] {
+    static func snapshotDisplayContext() throws -> DisplayCaptureSnapshot {
         let screens = NSScreen.screens
         guard !screens.isEmpty else {
             throw ScreenCaptureError.noDisplaysAvailable
@@ -239,6 +367,7 @@ enum ScreenCaptureEngine {
             return ScreenDescriptor(
                 displayID: CGDirectDisplayID(idNumber.uint32Value),
                 frame: screen.frame,
+                visibleFrame: screen.visibleFrame,
                 backingScaleFactor: screen.backingScaleFactor
             )
         }
@@ -248,16 +377,26 @@ enum ScreenCaptureEngine {
         }
 
         let primaryScreen = screens.first(where: { $0.frame.origin == .zero }) ?? screens[0]
-        let primaryHeight = primaryScreen.frame.height
-        let detectedWindows = snapshotOnScreenWindows(primaryScreenHeight: primaryHeight)
+        let detectedWindows = snapshotOnScreenWindows(primaryScreenHeight: primaryScreen.frame.height)
+        return DisplayCaptureSnapshot(descriptors: descriptors, detectedWindows: detectedWindows)
+    }
 
+    /// Perform ScreenCaptureKit display capture completely off `@MainActor` using a pre-captured snapshot.
+    /// Because it never hops back to `@MainActor`, it can capture live pop-up menus while the main
+    /// thread is still inside `NSEventTrackingRunLoopMode`.
+    static func captureDisplays(
+        using snapshot: DisplayCaptureSnapshot,
+        showsCursor: Bool = false
+    ) async throws -> [CapturedDisplay] {
         let shareableContent: SCShareableContent
+        let startTime = CFAbsoluteTimeGetCurrent()
         do {
             shareableContent = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         } catch {
             if isPermissionError(error) {
-                _ = requestPermission()
-                throw ScreenCaptureError.permissionDenied
+                let elapsed = CFAbsoluteTimeGetCurrent() - startTime
+                let systemShown = await detectSystemPermissionPrompt(callElapsed: elapsed)
+                throw ScreenCaptureError.permissionDenied(systemPromptShown: systemShown)
             }
             throw ScreenCaptureError.captureFailed(error.localizedDescription)
         }
@@ -267,9 +406,9 @@ enum ScreenCaptureEngine {
         )
 
         var results: [CapturedDisplay] = []
-        results.reserveCapacity(descriptors.count)
+        results.reserveCapacity(snapshot.descriptors.count)
 
-        for desc in descriptors {
+        for desc in snapshot.descriptors {
             guard let scDisplay = displaysByID[desc.displayID] else { continue }
 
             let filter = SCContentFilter(display: scDisplay, excludingWindows: [])
@@ -292,7 +431,7 @@ enum ScreenCaptureEngine {
             }
 
             let localBounds = CGRect(origin: .zero, size: desc.frame.size)
-            let localWindows: [CGRect] = detectedWindows.compactMap { win in
+            let localWindows: [CGRect] = snapshot.detectedWindows.compactMap { win in
                 let clipped = win.frameInScreen.intersection(desc.frame)
                 guard !clipped.isNull, clipped.width >= 16, clipped.height >= 16 else {
                     return nil
@@ -307,10 +446,16 @@ enum ScreenCaptureEngine {
                 return local
             }
 
+            let safeLocalFrame = ScreenSafeArea.localSafeRect(
+                screenFrame: desc.frame,
+                visibleFrame: desc.visibleFrame
+            )
+
             results.append(
                 CapturedDisplay(
                     displayID: desc.displayID,
                     screenFrame: desc.frame,
+                    safeLocalFrame: safeLocalFrame,
                     backingScaleFactor: desc.backingScaleFactor,
                     cgImage: cgImage,
                     pixelSampler: ImagePixelSampler(cgImage: cgImage),
@@ -323,6 +468,13 @@ enum ScreenCaptureEngine {
             throw ScreenCaptureError.noDisplaysAvailable
         }
         return results
+    }
+
+    /// Capture all active displays simultaneously using ScreenCaptureKit along with on-screen window geometry.
+    @MainActor
+    static func captureAllDisplays(showsCursor: Bool = false) async throws -> [CapturedDisplay] {
+        let snapshot = try snapshotDisplayContext()
+        return try await captureDisplays(using: snapshot, showsCursor: showsCursor)
     }
 
     private static func snapshotOnScreenWindows(primaryScreenHeight: CGFloat) -> [DetectedWindow] {

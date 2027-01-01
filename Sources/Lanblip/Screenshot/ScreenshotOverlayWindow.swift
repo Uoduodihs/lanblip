@@ -20,6 +20,7 @@ final class ScreenshotOverlayWindow: NSPanel {
         isOpaque = true
         backgroundColor = .black
         hasShadow = false
+        animationBehavior = .none
         isFloatingPanel = true
         level = .screenSaver
         hidesOnDeactivate = false
@@ -132,12 +133,35 @@ final class ScreenshotCanvasView: NSView, NSTextViewDelegate {
         }
         let area = NSTrackingArea(
             rect: bounds,
-            options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            options: [.mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeAlways, .inVisibleRect],
             owner: self,
             userInfo: nil
         )
         addTrackingArea(area)
         trackingAreaRef = area
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        refreshCursor()
+    }
+
+    func refreshCursor() {
+        switch dragOperation {
+        case .movingSelection:
+            NSCursor.closedHand.set()
+            return
+        case .resizingSelection(let handle, _, _):
+            cursor(for: handle).set()
+            return
+        case .none, .drawingShape, .drawingFreehand:
+            break
+        }
+        let local = currentLocalMousePoint()
+        if case .selected = state, toolbar.containsPoint(local) {
+            NSCursor.arrow.set()
+            return
+        }
+        updateCursor(for: local)
     }
 
     /// Clear transient state when user interacts with a sibling monitor.
@@ -446,21 +470,22 @@ final class ScreenshotCanvasView: NSView, NSTextViewDelegate {
                 return
             }
 
-            // Double-click inside selection copies & finishes (classic Snipaste)
-            if event.clickCount == 2, selectionRect.contains(local) {
-                triggerCopy()
-                return
-            }
-
-            // Check 8 resize handles first
+            // Check corners & edges first so dragging near edges always resizes cleanly
             if let handle = hitTestResizeHandle(at: local) {
                 dragOperation = .resizingSelection(handle: handle, startPoint: local, originalRect: selectionRect)
+                cursor(for: handle).set()
                 toolbar.setVisible(false)
                 loupeView.update(
                     cursorLocalPoint: local,
                     selectionPixelSize: pixelDimensions(of: selectionRect),
                     in: bounds
                 )
+                return
+            }
+
+            // Double-click inside selection copies & finishes (classic Snipaste)
+            if event.clickCount == 2, selectionRect.contains(local) {
+                triggerCopy()
                 return
             }
 
@@ -515,7 +540,7 @@ final class ScreenshotCanvasView: NSView, NSTextViewDelegate {
                     width: moved.width.rounded(),
                     height: moved.height.rounded()
                 )
-                toolbar.reposition(for: selectionRect, in: bounds)
+                toolbar.reposition(for: selectionRect, in: bounds, safeFrame: display.safeLocalFrame)
                 needsDisplay = true
 
             case .resizingSelection(let handle, let startPoint, let originalRect):
@@ -584,7 +609,7 @@ final class ScreenshotCanvasView: NSView, NSTextViewDelegate {
                 dragOperation = .none
                 loupeView.isHidden = true
                 toolbar.setVisible(true)
-                toolbar.reposition(for: selectionRect, in: bounds)
+                toolbar.reposition(for: selectionRect, in: bounds, safeFrame: display.safeLocalFrame)
                 updateCursor(for: local)
                 needsDisplay = true
             case .drawingShape, .drawingFreehand:
@@ -809,7 +834,7 @@ final class ScreenshotCanvasView: NSView, NSTextViewDelegate {
         hoveredWindowRect = nil
         loupeView.isHidden = true
         toolbar.setVisible(true)
-        toolbar.reposition(for: selectionRect, in: bounds)
+        toolbar.reposition(for: selectionRect, in: bounds, safeFrame: display.safeLocalFrame)
         updateCursor(for: currentLocalMousePoint())
         needsDisplay = true
     }
@@ -824,7 +849,7 @@ final class ScreenshotCanvasView: NSView, NSTextViewDelegate {
         next.origin.x = min(max(next.origin.x, bounds.minX), bounds.maxX - next.width)
         next.origin.y = min(max(next.origin.y, bounds.minY), bounds.maxY - next.height)
         selectionRect = next
-        toolbar.reposition(for: selectionRect, in: bounds)
+        toolbar.reposition(for: selectionRect, in: bounds, safeFrame: display.safeLocalFrame)
         needsDisplay = true
     }
 
@@ -1181,13 +1206,61 @@ final class ScreenshotCanvasView: NSView, NSTextViewDelegate {
     }
 
     private func hitTestResizeHandle(at point: CGPoint) -> ResizeHandle? {
-        for handle in ResizeHandle.allCases {
-            let hp = handlePoint(handle, for: selectionRect)
-            if hypot(point.x - hp.x, point.y - hp.y) <= Self.handleHitRadius {
-                return handle
+        // 1. Check the 4 corners first (prioritized over edges)
+        let cornerRadius = min(Self.handleHitRadius, max(min(selectionRect.width, selectionRect.height) * 0.35, 5.0))
+        let corners: [ResizeHandle] = [.topLeft, .topRight, .bottomRight, .bottomLeft]
+        var bestCorner: (handle: ResizeHandle, dist: CGFloat)?
+        for corner in corners {
+            let hp = handlePoint(corner, for: selectionRect)
+            let dist = hypot(point.x - hp.x, point.y - hp.y)
+            if dist <= cornerRadius, bestCorner == nil || dist < bestCorner!.dist {
+                bestCorner = (corner, dist)
             }
         }
-        return nil
+        if let bestCorner {
+            return bestCorner.handle
+        }
+
+        // 2. Check the entire length of the 4 borders (top, bottom, left, right)
+        let edgeTolerance: CGFloat = 6.0
+        let inHorizontalSpan = point.x >= selectionRect.minX - edgeTolerance && point.x <= selectionRect.maxX + edgeTolerance
+        let inVerticalSpan = point.y >= selectionRect.minY - edgeTolerance && point.y <= selectionRect.maxY + edgeTolerance
+
+        var bestEdge: (handle: ResizeHandle, dist: CGFloat)?
+        if inHorizontalSpan {
+            let dTop = abs(point.y - selectionRect.maxY)
+            if dTop <= edgeTolerance, bestEdge == nil || dTop < bestEdge!.dist {
+                bestEdge = (.top, dTop)
+            }
+            let dBottom = abs(point.y - selectionRect.minY)
+            if dBottom <= edgeTolerance, bestEdge == nil || dBottom < bestEdge!.dist {
+                bestEdge = (.bottom, dBottom)
+            }
+        }
+        if inVerticalSpan {
+            let dLeft = abs(point.x - selectionRect.minX)
+            if dLeft <= edgeTolerance, bestEdge == nil || dLeft < bestEdge!.dist {
+                bestEdge = (.left, dLeft)
+            }
+            let dRight = abs(point.x - selectionRect.maxX)
+            if dRight <= edgeTolerance, bestEdge == nil || dRight < bestEdge!.dist {
+                bestEdge = (.right, dRight)
+            }
+        }
+        return bestEdge?.handle
+    }
+
+    private func cursor(for handle: ResizeHandle) -> NSCursor {
+        switch handle {
+        case .left, .right:
+            return ResizeCursor.horizontal
+        case .top, .bottom:
+            return ResizeCursor.vertical
+        case .topLeft, .bottomRight:
+            return ResizeCursor.diagonalNWSE
+        case .topRight, .bottomLeft:
+            return ResizeCursor.diagonalNESW
+        }
     }
 
     private func resizedRect(from original: CGRect, handle: ResizeHandle, dx: CGFloat, dy: CGFloat) -> CGRect {
@@ -1247,14 +1320,7 @@ final class ScreenshotCanvasView: NSView, NSTextViewDelegate {
         }
 
         if let handle = hitTestResizeHandle(at: local) {
-            switch handle {
-            case .left, .right:
-                NSCursor.resizeLeftRight.set()
-            case .top, .bottom:
-                NSCursor.resizeUpDown.set()
-            case .topLeft, .bottomRight, .topRight, .bottomLeft:
-                NSCursor.crosshair.set()
-            }
+            cursor(for: handle).set()
         } else if selectionRect.contains(local) {
             NSCursor.openHand.set()
         } else {
